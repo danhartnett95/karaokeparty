@@ -4509,23 +4509,48 @@ function startKaraokeDisplay(lines, track) {
         }
     };
 
+    // Line positions (centre of each line inside the list), re-measured now and then in case fonts/size change.
+    let centers = null;
+    let measuredAt = 0;
+    const measure = () => {
+        centers = session.els.map(el => el.offsetTop + el.offsetHeight / 2);
+        measuredAt = performance.now();
+    };
+
     const render = () => {
         if (karaokeSession !== session) return;
         if (session.anchor) {
             const a = session.anchor;
-            const pos = a.paused ? a.posMs : a.posMs + (performance.now() - a.at);
+            const pos = (a.paused ? a.posMs : a.posMs + (performance.now() - a.at)) + KARAOKE_LEAD_MS;
+            const lines = session.lines;
             let idx = -1;
-            for (let i = 0; i < session.lines.length; i++) {
-                if (session.lines[i].timeMs <= pos + KARAOKE_LEAD_MS) idx = i; else break;
+            for (let i = 0; i < lines.length; i++) {
+                if (lines[i].timeMs <= pos) idx = i; else break;
             }
+            // Pink neon highlight on the line being sung
             if (idx !== session.activeIndex) {
                 session.activeIndex = idx;
                 session.els.forEach((el, i) => {
                     el.classList.toggle('active', i === idx);
                     el.classList.toggle('past', i < idx);
                 });
-                centerKaraokeLine(list, session.els[Math.max(idx, 0)]);
             }
+            // Smooth scroll: glide continuously from this line toward the next, timed so the next line
+            // reaches the highlight spot just as it starts. (Pauses when the song pauses.)
+            if (!centers || performance.now() - measuredAt > 1000) measure();
+            const last = lines.length - 1;
+            let y;
+            if (idx < 0) {
+                y = centers[0];
+            } else if (idx >= last) {
+                y = centers[last];
+            } else {
+                const span = Math.max(lines[idx + 1].timeMs - lines[idx].timeMs, 1);
+                const f = Math.min(Math.max((pos - lines[idx].timeMs) / span, 0), 1);
+                y = centers[idx] + (centers[idx + 1] - centers[idx]) * f;
+            }
+            const target = list.parentElement.clientHeight * 0.42;
+            list.style.transform = `translateY(${(target - y).toFixed(1)}px)`;
         }
         session.rafId = requestAnimationFrame(render);
     };
@@ -4534,15 +4559,6 @@ function startKaraokeDisplay(lines, track) {
     session.pollTimer = setInterval(poll, 500);
     session.rafId = requestAnimationFrame(render);
     console.log(`[Karaoke] Showing lyrics for "${track ? track.name : 'song'}" synced to the current playback position`);
-}
-
-/** Slide the lyric list so the given line sits a little above the middle of the card (clear of the buttons). */
-function centerKaraokeLine(list, lineEl) {
-    if (!list || !lineEl) return;
-    const panel = list.parentElement;
-    const target = panel.clientHeight * 0.42;
-    const offset = target - (lineEl.offsetTop + lineEl.offsetHeight / 2);
-    list.style.transform = `translateY(${Math.round(offset)}px)`;
 }
 
 function stopKaraokeDisplay() {
