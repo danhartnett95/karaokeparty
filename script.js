@@ -5481,7 +5481,19 @@ function initializeTeamNaming() {
         
         const input = document.createElement('input');
         input.type = 'text';
-        input.placeholder = `Enter team ${i + 1} name`;
+        // Chrome ignores autocomplete="off" for its saved name/email autofill and instead guesses from the
+        // field's name, label and hint text, so the hint avoids the word "name" and the field gets a neutral
+        // name. The data-* attributes tell password managers (LastPass, 1Password, Bitwarden) to skip it.
+        const teamExamples = ['The Rockstars', 'Mic Droppers', 'High Notes', 'Pitch Perfect'];
+        input.placeholder = `e.g. ${teamExamples[i % teamExamples.length]}`;
+        input.name = `kp_team_${i + 1}`;
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocorrect', 'off');
+        input.spellcheck = false;
+        input.setAttribute('data-lpignore', 'true');
+        input.setAttribute('data-1p-ignore', 'true');
+        input.setAttribute('data-bwignore', 'true');
+        input.setAttribute('data-form-type', 'other');
         input.className = 'team-name-input';
         input.dataset.teamIndex = i;
         input.maxLength = 20; // Limit to 20 characters
