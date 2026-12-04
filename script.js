@@ -2542,7 +2542,7 @@ async function loadPlaylistTracksById(playlistId) {
         
         let allTracks = [];
         // Request artist ids so we can fetch popularity and assign value buckets ($100-$500)
-        const tracksFields = 'items(track(uri,name,artists(id,name),album(images)))';
+        const tracksFields = 'items(track(uri,name,duration_ms,artists(id,name),album(name,images)))';
         let url = `https://api.spotify.com/v1/playlists/${playlistId}/tracks?limit=100&fields=${encodeURIComponent(tracksFields)}`;
         
         while (url && allTracks.length < 100) {
@@ -2571,7 +2571,9 @@ async function loadPlaylistTracksById(playlistId) {
                         name: t.name,
                         artist: (t.artists || []).map(a => a.name).join(', '),
                         artistId: firstArtistId,
-                        albumCover: getLargestSpotifyImageUrl(t.album && t.album.images)
+                        albumCover: getLargestSpotifyImageUrl(t.album && t.album.images),
+                        albumName: (t.album && t.album.name) || '',
+                        durationMs: t.duration_ms || null
                     };
                 });
             
@@ -3751,6 +3753,7 @@ function initGame(options) {
         });
         
         console.log('✓ Game board created with categories:', gameBoard.map(c => c.category));
+    setTimeout(() => { prefetchBoardLyrics(); }, 1500);
     } else {
         console.log('✗ USING DEFAULT CATEGORIES (selected playlists condition not met)');
         console.log('Reason:', {
@@ -4028,6 +4031,10 @@ async function handleCellClick(cell, categoryIndex, valueIndex) {
     selectedCell = cell;
     currentQuestionValue = dollarValues[valueIndex];
     
+    // Karaoke: remember this card's song and start its lyrics lookup now (usually cached already)
+    currentModalTrack = (tileSpotifyTracks[categoryIndex] && tileSpotifyTracks[categoryIndex][valueIndex]) || null;
+    if (currentModalTrack) getKaraokeLyrics(currentModalTrack);
+
     // Show modal with audio filename and album cover
     showModal(categoryData.category, dollarValues[valueIndex], audioFileName, albumCoverUrl);
 }
@@ -4071,6 +4078,256 @@ function stopTimer() {
 }
 
 // Show modal
+
+// ===================== KARAOKE LYRICS =====================
+// On reveal, the question card shows the song's lyrics karaoke-style, synced to where the song is playing.
+// Lyrics come from LRCLIB (lrclib.net): free, no API key, time-stamped "LRC" lyrics.
+// If a song has no synced lyrics (or LRCLIB can't be reached), the reveal falls back to the album art.
+
+/** Highlight each line slightly before its timestamp so singers aren't late. */
+const KARAOKE_LEAD_MS = 250;
+/** uri -> Promise<{ lines: [{timeMs, text}], matched: string } | null> */
+const karaokeLyricsCache = new Map();
+let karaokeLrclibUnreachable = false;
+/** The Spotify track shown in the open question card (set when a tile is opened). */
+let currentModalTrack = null;
+/** Increments every time a question card opens, so a slow lyrics lookup can't attach to a later card. */
+let karaokeModalToken = 0;
+let karaokeSession = null;
+
+function cleanTitleForLyricsLookup(name) {
+    return String(name || '')
+        .replace(/\s+-\s+.*$/, '')                                   // " - 2012 Remaster", " - Single Version"
+        .replace(/\s*[\(\[](feat\.?|ft\.?|with)\s[^\)\]]*[\)\]]/gi, '') // "(feat. X)", "[with Y]"
+        .replace(/\s*[\(\[][^\)\]]*(remaster|version|edit|mix|live|mono|stereo)[^\)\]]*[\)\]]/gi, '')
+        .trim();
+}
+
+function primaryArtistName(artist) {
+    return String(artist || '').split(',')[0].trim();
+}
+
+/** Parse LRC text ("[01:23.45] line") into sorted [{timeMs, text}]. Lines with several timestamps repeat. */
+function parseLrcLyrics(lrc) {
+    const lines = [];
+    String(lrc || '').split(/\r?\n/).forEach((raw) => {
+        const tags = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)];
+        if (tags.length === 0) return; // metadata like [ar:...] or blank
+        const text = raw.replace(/\[[^\]]*\]/g, '').trim();
+        tags.forEach((m) => {
+            const frac = m[3] ? Number(m[3].padEnd(3, '0').slice(0, 3)) : 0;
+            lines.push({ timeMs: Number(m[1]) * 60000 + Number(m[2]) * 1000 + frac, text });
+        });
+    });
+    lines.sort((a, b) => a.timeMs - b.timeMs);
+    return lines;
+}
+
+/** Simple GET (no custom headers, so the browser sends no CORS preflight). Returns parsed JSON, or null on 404. */
+async function fetchLrclib(path, params) {
+    const url = `https://lrclib.net/api/${path}?${new URLSearchParams(params)}`;
+    const res = await fetch(url);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`LRCLIB ${path} returned ${res.status}`);
+    return res.json();
+}
+
+/** Look up synced lyrics for a track (cached per song). Resolves to null when none are available. */
+function getKaraokeLyrics(track) {
+    if (!track || !track.uri || !track.name) return Promise.resolve(null);
+    if (karaokeLyricsCache.has(track.uri)) return karaokeLyricsCache.get(track.uri);
+
+    const lookup = (async () => {
+        if (karaokeLrclibUnreachable) return null;
+        const title = cleanTitleForLyricsLookup(track.name) || track.name;
+        const artist = primaryArtistName(track.artist);
+        const durationSec = track.durationMs ? Math.round(track.durationMs / 1000) : null;
+        const base = { track_name: title, artist_name: artist };
+        const done = (record, how) => {
+            const lines = parseLrcLyrics(record.syncedLyrics);
+            if (lines.length === 0) return null;
+            console.log(`[Karaoke] Lyrics found for "${track.name} - ${track.artist}" (${how}, ${lines.length} lines)`);
+            return { lines, matched: `${record.trackName} - ${record.artistName}` };
+        };
+        try {
+            // 1) Exact-ish match: title + artist (+ album) + length (LRCLIB allows +/-2s)
+            const attempts = [];
+            if (durationSec && track.albumName) attempts.push({ ...base, album_name: track.albumName, duration: durationSec });
+            if (durationSec) attempts.push({ ...base, duration: durationSec });
+            attempts.push(base);
+            for (const params of attempts) {
+                const record = await fetchLrclib('get', params);
+                if (record && record.syncedLyrics && !record.instrumental) return done(record, 'exact match');
+            }
+            // 2) Search, prefer synced results whose length is closest to the Spotify track
+            const results = await fetchLrclib('search', base);
+            const synced = (Array.isArray(results) ? results : []).filter(r => r && r.syncedLyrics && !r.instrumental);
+            if (synced.length > 0) {
+                const scored = synced
+                    .map(r => ({ r, diff: durationSec && r.duration ? Math.abs(r.duration - durationSec) : 0 }))
+                    .filter(x => !durationSec || x.diff <= 8)
+                    .sort((a, b) => a.diff - b.diff);
+                if (scored.length > 0) return done(scored[0].r, 'search match');
+            }
+            console.log(`[Karaoke] No synced lyrics for "${track.name} - ${track.artist}"; the album art will show instead`);
+            return null;
+        } catch (err) {
+            if (err instanceof TypeError) {
+                // Network/CORS failure: stop trying for this page load so every tile doesn't wait on it.
+                karaokeLrclibUnreachable = true;
+                console.warn('[Karaoke] Could not reach LRCLIB (network or browser block); showing album art instead', err);
+            } else {
+                console.warn(`[Karaoke] Lyrics lookup failed for "${track.name}"`, err);
+            }
+            return null;
+        }
+    })();
+
+    karaokeLyricsCache.set(track.uri, lookup);
+    return lookup;
+}
+
+/** Warm the lyrics cache for every song on the board, a few at a time, so reveals are instant. */
+async function prefetchBoardLyrics() {
+    const tracks = [];
+    (tileSpotifyTracks || []).forEach(col => (col || []).forEach(t => { if (t && t.uri && !karaokeLyricsCache.has(t.uri)) tracks.push(t); }));
+    if (tracks.length === 0) return;
+    console.log(`[Karaoke] Looking up lyrics for ${tracks.length} board songs in the background`);
+    let next = 0;
+    const worker = async () => {
+        while (next < tracks.length && !karaokeLrclibUnreachable) {
+            const t = tracks[next++];
+            try { await getKaraokeLyrics(t); } catch (e) { /* logged inside */ }
+        }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    let found = 0;
+    for (const t of tracks) { if (await karaokeLyricsCache.get(t.uri)) found++; }
+    console.log(`[Karaoke] Synced lyrics available for ${found} of ${tracks.length} board songs`);
+}
+
+/** Show karaoke lyrics in the question card if this song has them (falls back to the album art already shown). */
+function showKaraokeIfAvailable() {
+    const track = currentModalTrack;
+    const token = karaokeModalToken;
+    if (!track) return;
+    getKaraokeLyrics(track).then((lyrics) => {
+        if (token !== karaokeModalToken) return; // card closed or another tile opened meanwhile
+        const modal = document.getElementById('modal');
+        if (!modal || !modal.classList.contains('show')) return;
+        if (lyrics && lyrics.lines.length > 0) startKaraokeDisplay(lyrics.lines, track);
+    });
+}
+
+function startKaraokeDisplay(lines, track) {
+    stopKaraokeDisplay();
+    const panel = document.getElementById('karaokeLyrics');
+    const list = document.getElementById('karaokeLines');
+    const bg = document.getElementById('karaokeBg');
+    if (!panel || !list) return;
+
+    // An instrumental intro gets a music-note line so the screen isn't blank.
+    const display = lines.slice();
+    if (display.length > 0 && display[0].timeMs > 3000) display.unshift({ timeMs: 0, text: '' });
+
+    list.innerHTML = '';
+    const els = display.map((line) => {
+        const el = document.createElement('div');
+        el.className = 'karaoke-line' + (line.text ? '' : ' note');
+        el.textContent = line.text || '♪ ♪ ♪';
+        list.appendChild(el);
+        return el;
+    });
+    if (bg) bg.style.backgroundImage = track && track.albumCover ? `url("${track.albumCover}")` : 'none';
+    panel.style.display = 'block';
+    const modalContent = document.querySelector('#modal .modal-content');
+    if (modalContent) modalContent.classList.add('with-album-cover', 'with-karaoke');
+
+    const session = {
+        lines: display,
+        els,
+        activeIndex: -2,
+        anchor: null, // { posMs, at, paused }
+        rafId: null,
+        pollTimer: null,
+        polling: false,
+        lastApiPollAt: 0
+    };
+    karaokeSession = session;
+
+    const poll = async () => {
+        if (karaokeSession !== session || session.polling) return;
+        session.polling = true;
+        try {
+            let local = null;
+            try { local = spotifyPlayer ? await spotifyPlayer.getCurrentState() : null; } catch (e) { local = null; }
+            if (local) {
+                session.anchor = { posMs: local.position, at: performance.now(), paused: !!local.paused };
+            } else if (performance.now() - session.lastApiPollAt > 2000) {
+                // This tab's player has no state (rare): ask Spotify's servers instead, at most every 2s.
+                session.lastApiPollAt = performance.now();
+                const state = await getSpotifyPlaybackState();
+                if (state && typeof state.progress_ms === 'number') {
+                    session.anchor = { posMs: state.progress_ms, at: performance.now(), paused: !state.is_playing };
+                }
+            }
+        } finally {
+            session.polling = false;
+        }
+    };
+
+    const render = () => {
+        if (karaokeSession !== session) return;
+        if (session.anchor) {
+            const a = session.anchor;
+            const pos = a.paused ? a.posMs : a.posMs + (performance.now() - a.at);
+            let idx = -1;
+            for (let i = 0; i < session.lines.length; i++) {
+                if (session.lines[i].timeMs <= pos + KARAOKE_LEAD_MS) idx = i; else break;
+            }
+            if (idx !== session.activeIndex) {
+                session.activeIndex = idx;
+                session.els.forEach((el, i) => {
+                    el.classList.toggle('active', i === idx);
+                    el.classList.toggle('past', i < idx);
+                });
+                centerKaraokeLine(list, session.els[Math.max(idx, 0)]);
+            }
+        }
+        session.rafId = requestAnimationFrame(render);
+    };
+
+    poll();
+    session.pollTimer = setInterval(poll, 500);
+    session.rafId = requestAnimationFrame(render);
+    console.log(`[Karaoke] Showing lyrics for "${track ? track.name : 'song'}" synced to the current playback position`);
+}
+
+/** Slide the lyric list so the given line sits a little above the middle of the card (clear of the buttons). */
+function centerKaraokeLine(list, lineEl) {
+    if (!list || !lineEl) return;
+    const panel = list.parentElement;
+    const target = panel.clientHeight * 0.42;
+    const offset = target - (lineEl.offsetTop + lineEl.offsetHeight / 2);
+    list.style.transform = `translateY(${Math.round(offset)}px)`;
+}
+
+function stopKaraokeDisplay() {
+    const session = karaokeSession;
+    karaokeSession = null;
+    if (session) {
+        if (session.rafId) cancelAnimationFrame(session.rafId);
+        if (session.pollTimer) clearInterval(session.pollTimer);
+    }
+    const panel = document.getElementById('karaokeLyrics');
+    const list = document.getElementById('karaokeLines');
+    if (panel) panel.style.display = 'none';
+    if (list) { list.innerHTML = ''; list.style.transform = ''; }
+    const modalContent = document.querySelector('#modal .modal-content');
+    if (modalContent) modalContent.classList.remove('with-karaoke');
+}
+// =================== END KARAOKE LYRICS ===================
+
 function showModal(category, value, audioFileName, albumCoverUrl) {
     const modal = document.getElementById('modal');
     const categoryElement = document.getElementById('modalCategory');
@@ -4085,13 +4342,21 @@ function showModal(category, value, audioFileName, albumCoverUrl) {
     const answerCategoryElement = document.getElementById('answerCategory');
     const answerAmountElement = document.getElementById('answerAmount');
     
+    karaokeModalToken++;
+    stopKaraokeDisplay();
+
     categoryElement.textContent = category;
     valueElement.textContent = `$${value}`;
     
     // Parse audioFileName to extract song and artist (format: "Song Name - Artist")
     let songName = audioFileName;
     let artistName = '';
-    if (audioFileName && audioFileName.includes(' - ')) {
+    const t = currentModalTrack;
+    if (t && t.name && audioFileName === `${t.name} - ${t.artist}`) {
+        // Use the real fields: titles like "Song 2 - 2012 Remaster" contain " - " and would split wrongly
+        songName = t.name;
+        artistName = t.artist || '';
+    } else if (audioFileName && audioFileName.includes(' - ')) {
         const parts = audioFileName.split(' - ');
         songName = parts[0];
         artistName = parts.slice(1).join(' - '); // Handle cases where artist name contains " - "
@@ -4292,6 +4557,7 @@ function showModal(category, value, audioFileName, albumCoverUrl) {
             const modalContent = document.querySelector('#modal .modal-content');
             if (modalContent) modalContent.classList.add('with-album-cover');
         }
+        showKaraokeIfAvailable();
         const categoryValueContainer = document.querySelector('.category-value-container');
         if (categoryValueContainer) categoryValueContainer.style.display = 'none';
         if (answerRevealSection) {
@@ -4337,6 +4603,7 @@ function showModal(category, value, audioFileName, albumCoverUrl) {
                     modalContent.classList.add('with-album-cover');
                 }
             }
+            if (!karaokeSession) showKaraokeIfAvailable();
             
             // Hide the category and dollar amount from the top of the popup
             const categoryValueContainer = document.querySelector('.category-value-container');
@@ -4389,6 +4656,7 @@ function showModal(category, value, audioFileName, albumCoverUrl) {
                     modalContent.classList.add('with-album-cover');
                 }
             }
+            if (!karaokeSession) showKaraokeIfAvailable();
             
             // Hide the category and dollar amount from the top of the popup
             const categoryValueContainer = document.querySelector('.category-value-container');
@@ -4486,6 +4754,8 @@ function closeModal(options = {}) {
     const { skipStopMusic = false, finalizeTile = true, awardedTeam = null } = options;
     const modal = document.getElementById('modal');
     modal.classList.remove('show');
+    karaokeModalToken++;
+    stopKaraokeDisplay();
     
     // Don't stop tile music if we're keeping it for winner screen or fade is handling it
     if (!skipStopMusic && !fadeOutInterval) {

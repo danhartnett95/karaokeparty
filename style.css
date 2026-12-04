@@ -2571,3 +2571,70 @@ header h1 {
         font-size: 1.3rem;
     }
 }
+
+/* ===================== KARAOKE LYRICS ===================== */
+/* Sits where the album art sits (behind the card's buttons), shown on reveal when synced lyrics exist. */
+.karaoke-lyrics {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    overflow: hidden;
+    background: #07010f;
+}
+
+/* Blurred, darkened album art as a backdrop */
+.karaoke-bg {
+    position: absolute;
+    inset: -60px;
+    background-size: cover;
+    background-position: center;
+    filter: blur(30px) brightness(0.35) saturate(1.4);
+}
+
+/* Fade lines out toward the top and bottom edges */
+.karaoke-viewport {
+    position: absolute;
+    inset: 0;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 66%, transparent 86%);
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 66%, transparent 86%);
+}
+
+.karaoke-lines {
+    position: relative;
+    padding: 0 7%;
+    transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1);
+    will-change: transform;
+}
+
+.karaoke-line {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: clamp(26px, 6vmin, 80px);
+    line-height: 1.05;
+    letter-spacing: 0.03em;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.45);
+    margin: 0.3em 0;
+    transform-origin: center;
+    transition: color 0.3s ease, transform 0.3s ease, text-shadow 0.3s ease;
+}
+
+.karaoke-line.past {
+    color: rgba(255, 255, 255, 0.16);
+}
+
+.karaoke-line.note {
+    color: rgba(255, 220, 50, 0.75);
+}
+
+.karaoke-line.active {
+    color: #ffffff;
+    transform: scale(1.12);
+    text-shadow: 0 0 14px rgba(255, 50, 150, 0.9), 0 0 36px rgba(255, 50, 150, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .karaoke-lines,
+    .karaoke-line {
+        transition: none;
+    }
+}

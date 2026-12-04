@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=2">
+    <link rel="stylesheet" href="style.css?v=3">
     <script>
         // Define this early before the SDK loads - use a placeholder function instead of null
         window.onSpotifyWebPlaybackSDKReady = function() {
@@ -201,6 +201,13 @@
         <div class="modal" id="modal">
         <div class="modal-content">
             <img id="modalAlbumCover" class="modal-album-cover" src="" alt="Album Cover" style="display: none;">
+            <!-- Karaoke lyrics (replaces the album art on reveal when synced lyrics are found) -->
+            <div id="karaokeLyrics" class="karaoke-lyrics" style="display: none;" aria-hidden="true">
+                <div id="karaokeBg" class="karaoke-bg"></div>
+                <div class="karaoke-viewport">
+                    <div id="karaokeLines" class="karaoke-lines"></div>
+                </div>
+            </div>
             <div class="modal-header">
                 <div class="category-value-container" style="display: flex; gap: 15px; align-items: flex-start; position: relative; z-index: 1; flex-direction: row;">
                     <div class="category-answer-group">
@@ -292,6 +299,6 @@
         });
     })();
     </script>
-    <script src="script.js?v=14" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
+    <script src="script.js?v=15" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
 </body>
 </html>
