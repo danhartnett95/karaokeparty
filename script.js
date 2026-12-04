@@ -487,6 +487,7 @@ async function playTileMusic(categoryIndex, valueIndex) {
 
         // Prevent any pending landing/title-song fade from interfering with the first tile song.
         cancelPendingLandingSpotifyFade();
+        stopLandingSongChain();
         
         // Clear any existing fade out interval first (don't pause here – playSpotifyTrackOnActiveDevice does one pause + settle to avoid stutter)
         if (fadeOutInterval) {
@@ -773,6 +774,7 @@ function cancelPendingLandingSpotifyFade() {
 }
 
 async function fadeOutSpotifyPlayback() {
+    stopLandingSongChain(); // board is on screen: no more landing songs
     cancelPendingLandingSpotifyFade();
     await ensureValidSpotifyAccessToken();
     if (!spotifyAccessToken || !spotifyDeviceId) return;
@@ -1262,7 +1264,63 @@ function armLandingPlaybackGestureFallback() {
     };
 }
 
+/**
+ * Landing song chaining: when a home-screen song finishes before the game board is on screen, play another
+ * from the landing playlist. Stops for good when the board's fade-out starts or a tile song plays.
+ */
+let landingChainActive = false;     // true while landing songs should keep coming
+let landingChainSuppressed = false; // true once the board fade / a tile has taken over (until landing restarts)
+let landingChainTimer = null;
+let landingChainNextInProgress = false;
+const landingChainWatch = { uri: null, wasPlaying: false, recent: [] };
+
+function startLandingSongChain(track) {
+    if (landingChainSuppressed || !track) return;
+    landingChainActive = true;
+    landingChainWatch.uri = track.uri;
+    landingChainWatch.wasPlaying = false;
+    landingChainWatch.recent = [track.uri, ...landingChainWatch.recent.filter(u => u !== track.uri)].slice(0, 6);
+    if (!landingChainTimer) landingChainTimer = setInterval(checkLandingSongFinished, 1500);
+}
+
+function stopLandingSongChain() {
+    landingChainActive = false;
+    landingChainSuppressed = true;
+    if (landingChainTimer) {
+        clearInterval(landingChainTimer);
+        landingChainTimer = null;
+    }
+}
+
+async function checkLandingSongFinished() {
+    if (!landingChainActive || landingChainSuppressed || !spotifyPlayer) return;
+    // If the browser is holding the sound, the tap prompt handles it; don't fire off more songs.
+    if (landingAutoplayBlocked || landingPlaybackStartPending || landingPlaybackStartInProgress || landingChainNextInProgress) return;
+    let state = null;
+    try { state = await spotifyPlayer.getCurrentState(); } catch (e) { state = null; }
+    if (!state || !landingChainActive || landingChainSuppressed) return;
+    if (!state.paused) {
+        landingChainWatch.wasPlaying = true;
+        return;
+    }
+    // Finished = it had been playing and is now paused back at the start (or right at the end).
+    // A pause in the middle of the song (e.g. from the Spotify app) is left alone.
+    const duration = state.duration || 0;
+    const atEnd = state.position === 0 || (duration > 0 && state.position >= duration - 2000);
+    if (!landingChainWatch.wasPlaying || !atEnd) return;
+
+    landingChainNextInProgress = true;
+    try {
+        console.log('[Landing] Song finished before the game board is on screen; playing another');
+        const started = await playRandomTrackFromLandingPlaylist();
+        if (!started) console.warn('[Landing] Could not start the next landing song; will try again shortly');
+    } finally {
+        landingChainNextInProgress = false;
+    }
+}
+
 async function startLandingPlaybackAfterConnect() {
+    landingChainSuppressed = false; // back on the landing flow: songs may chain again
     if (spotifyReady && spotifyDeviceId && !landingAutoplayBlocked) {
         const state = await getSpotifyPlaybackState();
         // Only counts if it's playing in THIS tab (not e.g. on the user's phone).
@@ -2697,12 +2755,13 @@ async function playRandomTrackFromLandingPlaylist() {
             console.warn('[Landing] Landing playlist returned no tracks');
             return false;
         }
-        // Shuffle so we get a different song each time (avoid same first track every connect)
+        // Shuffle so we get a different song each time, skipping the last few landing songs when possible
         const shuffled = shuffleArray([...tracks]);
-        const track = shuffled[0];
+        const track = shuffled.find(t => !landingChainWatch.recent.includes(t.uri)) || shuffled[0];
         const result = await playSpotifyTrackOnActiveDevice(track, { waitLongerForStart: true });
         if (result.ok) {
             logLoginTiming('Landing song confirmed playing');
+            startLandingSongChain(track);
             console.log('Playing landing playlist track:', track.name, '-', track.artist,
                 landingAutoplayBlocked ? '(but the browser is blocking the sound until a click/keypress)' : '');
             // Spotify's servers can report "playing" while the browser keeps this tab silent (and the
