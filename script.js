@@ -769,22 +769,72 @@ function cancelPendingLandingSpotifyFade() {
     }
     if (landingSpotifyFadeOutInterval) {
         clearInterval(landingSpotifyFadeOutInterval);
+        const finish = landingSpotifyFadeOutInterval.__resolve;
         landingSpotifyFadeOutInterval = null;
+        if (typeof finish === 'function') finish(false);
     }
 }
+
+/**
+ * Title-song fade-out when the game board appears: slow and smooth, all the way to silence, then pause.
+ * Uses the in-browser player's own volume (no Spotify server requests, so ~100 tiny steps are fine instead of
+ * a few big jumps), on a curve that sounds even to the ear. Then pauses and restores full volume for the next song.
+ * Falls back to the old server-volume fade if the in-browser player isn't available.
+ */
+const TITLE_FADE_MS = 5000;
+const TITLE_FADE_STEP_MS = 50;
 
 async function fadeOutSpotifyPlayback() {
     stopLandingSongChain(); // board is on screen: no more landing songs
     cancelPendingLandingSpotifyFade();
     await ensureValidSpotifyAccessToken();
     if (!spotifyAccessToken || !spotifyDeviceId) return;
-    const fadeDuration = 1500;
-    const fadeSteps = 5; // Fewer steps to avoid Spotify 429 rate limit (was 30)
-    const timeStep = fadeDuration / fadeSteps;
+
+    if (spotifyPlayer && typeof spotifyPlayer.setVolume === 'function') {
+        let startVolume = 1;
+        try {
+            const v = typeof spotifyPlayer.getVolume === 'function' ? await spotifyPlayer.getVolume() : 1;
+            if (typeof v === 'number' && v > 0) startVolume = Math.min(v, 1);
+        } catch (e) { /* use full volume */ }
+        const startedAt = performance.now();
+        console.log(`[Landing] Fading out the title song over ${TITLE_FADE_MS / 1000}s`);
+        await new Promise((resolve) => {
+            landingSpotifyFadeOutInterval = setInterval(() => {
+                const t = Math.min((performance.now() - startedAt) / TITLE_FADE_MS, 1);
+                // (1 - t)^2: gentle at first, smooth all the way down; sounds more even than a straight line
+                const vol = startVolume * (1 - t) * (1 - t);
+                try { spotifyPlayer.setVolume(t >= 1 ? 0 : vol); } catch (e) { /* ignore */ }
+                if (t >= 1) {
+                    clearInterval(landingSpotifyFadeOutInterval);
+                    landingSpotifyFadeOutInterval = null;
+                    resolve(true);
+                }
+            }, TITLE_FADE_STEP_MS);
+            landingSpotifyFadeOutInterval.__resolve = resolve; // lets a cancel end the wait
+        });
+        // Only finish up if the fade wasn't cancelled (a tile song starting cancels it and resets volume itself)
+        if (spotifyPlayer && !landingSpotifyFadeOutInterval) {
+            const wasCancelled = performance.now() - startedAt < TITLE_FADE_MS - 10;
+            if (!wasCancelled) {
+                try { await spotifyPlayer.pause(); } catch (e) {
+                    try { await spotifyFetch(`https://api.spotify.com/v1/me/player/pause?device_id=${spotifyDeviceId}`, { method: 'PUT' }); } catch (e2) { /* ignore */ }
+                }
+                // Silent and paused now: put the volume back so the next song isn't muted
+                try { await spotifyPlayer.setVolume(1); } catch (e) { /* ignore */ }
+                console.log('[Landing] Title song faded out and paused');
+            }
+        }
+        return;
+    }
+
+    // Fallback: server-volume fade (fewer, bigger steps to stay under Spotify's rate limits)
+    const fadeSteps = 10;
+    const timeStep = TITLE_FADE_MS / fadeSteps;
     let currentStep = 0;
     landingSpotifyFadeOutInterval = setInterval(async () => {
         currentStep++;
-        const volumePercent = Math.max(0, Math.round(100 * (1 - currentStep / fadeSteps)));
+        const t = currentStep / fadeSteps;
+        const volumePercent = Math.max(0, Math.round(100 * (1 - t) * (1 - t)));
         spotifyFetch(`https://api.spotify.com/v1/me/player/volume?volume_percent=${volumePercent}&device_id=${spotifyDeviceId}`, {
             method: 'PUT'
         }).catch(() => {});
@@ -995,25 +1045,14 @@ async function playSpotifyTrackOnActiveDevice(track, options = {}) {
     if (!spotifyAccessToken || !spotifyDeviceId || !track || !track.uri) {
         return { ok: false, status: 0, errorText: 'Missing Spotify device or track URI' };
     }
+    // A new song is starting: stop any title-song fade still running so it can't turn this song down.
+    cancelPendingLandingSpotifyFade();
     // Superseded = user clicked another tile or moved on while this attempt was in flight. Stop touching the player.
     const superseded = () => !!(isCurrent && !isCurrent());
     const SUPERSEDED_RESULT = { ok: false, status: 0, errorText: 'Superseded by a newer play/stop request', superseded: true };
 
     await ensureSpotifyPlaybackDeviceReady(false);
     if (superseded()) return SUPERSEDED_RESULT;
-    let setVolRes = null;
-    try {
-        setVolRes = await spotifyFetch(`https://api.spotify.com/v1/me/player/volume?volume_percent=100&device_id=${spotifyDeviceId}`, {
-            method: 'PUT'
-        });
-    } catch (e) { /* ignore */ }
-    if (setVolRes && setVolRes.status === 429 && !retried429) {
-        const waitMs = getSpotifyRetryAfterMs(setVolRes);
-        console.warn('[Music] 429 on setVolume, waiting', waitMs, 'ms then retrying');
-        await new Promise(r => setTimeout(r, waitMs));
-        return playSpotifyTrackOnActiveDevice(track, { ...options, retried429: true });
-    }
-
     // Only pause if something is actually playing – avoids unnecessary API call when idle (criterion #4). If state unknown (null), pause anyway to be safe.
     const stateBefore = await getSpotifyPlaybackState();
     if (!stateBefore || stateBefore.is_playing) {
@@ -1032,6 +1071,26 @@ async function playSpotifyTrackOnActiveDevice(track, options = {}) {
             }
         } catch (e) { /* ignore */ }
         await new Promise(r => setTimeout(r, 100));
+    }
+
+    // Full volume for the new song, set AFTER the old one is paused (so a quieter song never blips loud).
+    let setVolRes = null;
+    try {
+        setVolRes = await spotifyFetch(`https://api.spotify.com/v1/me/player/volume?volume_percent=100&device_id=${spotifyDeviceId}`, {
+            method: 'PUT'
+        });
+    } catch (e) { /* ignore */ }
+    if (setVolRes && setVolRes.status === 429 && !retried429) {
+        const waitMs = getSpotifyRetryAfterMs(setVolRes);
+        console.warn('[Music] 429 on setVolume, waiting', waitMs, 'ms then retrying');
+        await new Promise(r => setTimeout(r, waitMs));
+        return playSpotifyTrackOnActiveDevice(track, { ...options, retried429: true });
+    }
+
+    // The title-song fade lowers the in-browser player's own volume; if a song starts while that fade is still
+    // going (or was cut short), put it back to full now - after the old song is paused, so there's no loud blip.
+    if (spotifyPlayer && typeof spotifyPlayer.setVolume === 'function') {
+        try { await spotifyPlayer.setVolume(1); } catch (e) { /* ignore */ }
     }
 
     if (superseded()) return SUPERSEDED_RESULT;
