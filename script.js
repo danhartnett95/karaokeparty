@@ -4817,11 +4817,12 @@ function startKaraokeDisplay(lines, track, options = {}) {
             for (let i = 0; i < lines.length; i++) {
                 if (lines[i].timeMs <= pos) idx = i; else break;
             }
-            // Pink neon highlight on the line being sung
+            // Pink neon highlight on the line being sung (never on the music-note rows)
             if (idx !== session.activeIndex) {
                 session.activeIndex = idx;
+                const lit = idx >= 0 && lines[idx].text ? idx : -1;
                 session.els.forEach((el, i) => {
-                    el.classList.toggle('active', i === idx);
+                    el.classList.toggle('active', i === lit);
                     el.classList.toggle('past', i < idx);
                 });
             }

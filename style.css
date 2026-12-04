@@ -2830,3 +2830,9 @@ header h1 {
         animation-duration: 0.6s;
     }
 }
+
+/* Music-note rows never light up (only real lyrics get the pink neon) */
+.karaoke-line.note.active {
+    color: rgba(255, 220, 50, 0.75);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+}
