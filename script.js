@@ -1271,6 +1271,8 @@ function armLandingPlaybackGestureFallback() {
 let landingChainActive = false;     // true while landing songs should keep coming
 let landingChainSuppressed = false; // true once the board fade / a tile has taken over (until landing restarts)
 let landingChainTimer = null;
+/** True when the home-screen music is starting fresh: the first song in the landing playlist plays first. */
+let landingOpenerPending = false;
 let landingChainNextInProgress = false;
 const landingChainWatch = { uri: null, wasPlaying: false, recent: [] };
 
@@ -1331,6 +1333,8 @@ async function startLandingPlaybackAfterConnect() {
         }
     }
 
+    // Fresh start of the home-screen music: open with the song at the top of the landing playlist.
+    landingOpenerPending = true;
     landingPlaybackStartPending = true;
     armLandingPlaybackGestureFallback();
     if (landingAutoplayBlocked) {
@@ -2755,9 +2759,18 @@ async function playRandomTrackFromLandingPlaylist() {
             console.warn('[Landing] Landing playlist returned no tracks');
             return false;
         }
-        // Shuffle so we get a different song each time, skipping the last few landing songs when possible
-        const shuffled = shuffleArray([...tracks]);
-        const track = shuffled.find(t => !landingChainWatch.recent.includes(t.uri)) || shuffled[0];
+        let track;
+        if (landingOpenerPending) {
+            // Opener: the song at the top of the landing playlist (reorder it in Spotify to change it).
+            // Used once; if it can't play, the next attempt falls back to a random song.
+            landingOpenerPending = false;
+            track = tracks[0];
+            console.log(`[Landing] Opening with the first song in the playlist: ${track.name} - ${track.artist}`);
+        } else {
+            // Shuffle so we get a different song each time, skipping the last few landing songs when possible
+            const shuffled = shuffleArray([...tracks]);
+            track = shuffled.find(t => !landingChainWatch.recent.includes(t.uri)) || shuffled[0];
+        }
         const result = await playSpotifyTrackOnActiveDevice(track, { waitLongerForStart: true });
         if (result.ok) {
             logLoginTiming('Landing song confirmed playing');
