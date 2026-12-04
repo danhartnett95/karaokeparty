@@ -4524,6 +4524,64 @@ function showKaraokeIfAvailable() {
     });
 }
 
+/**
+ * Steady scrolling: lyric rows are evenly spaced on screen, so the scroll speed between two rows depends on how
+ * much time separates them. To keep the speed (nearly) constant, pick a steady pace for this song (its typical
+ * time between lines) and fill longer gaps - intro, instrumental breaks, outro - with evenly timed music-note
+ * rows. Real lyric lines keep their exact timestamps, so they still hit the highlight exactly when sung.
+ * Only lines sung faster than the song's pace make the scroll briefly speed up (it must arrive on time).
+ */
+const KARAOKE_PACE_MIN_MS = 1800;
+const KARAOKE_PACE_MAX_MS = 4500;
+
+function buildKaraokeTimeline(lines, durationMs) {
+    const real = lines.filter((l, i) => i === 0 || l.timeMs > lines[i - 1].timeMs); // drop same-time duplicates
+    if (real.length === 0) return { rows: [], paceMs: 0 };
+    const gaps = [];
+    for (let i = 1; i < real.length; i++) gaps.push(real[i].timeMs - real[i - 1].timeMs);
+    gaps.sort((a, b) => a - b);
+    const median = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 3000;
+    const pace = Math.min(Math.max(median, KARAOKE_PACE_MIN_MS), KARAOKE_PACE_MAX_MS);
+
+    const rows = [];
+    const fill = (fromMs, toMs, includeStart) => {
+        // Evenly timed note rows between two moments, about one per `pace`
+        const k = Math.max(1, Math.round((toMs - fromMs) / pace));
+        for (let j = includeStart ? 0 : 1; j < k; j++) rows.push({ timeMs: fromMs + ((toMs - fromMs) * j) / k, text: '', filler: true });
+    };
+    // Intro: note rows from 0:00 up to the first lyric
+    if (real[0].timeMs >= pace * 0.75) fill(0, real[0].timeMs, true);
+    for (let i = 0; i < real.length; i++) {
+        rows.push(real[i]);
+        if (i < real.length - 1) fill(real[i].timeMs, real[i + 1].timeMs, false);
+    }
+    // Outro: keep moving to the end of the song (at most ~12 rows)
+    const last = real[real.length - 1].timeMs;
+    const end = durationMs && durationMs > last ? Math.min(durationMs, last + pace * 12) : last + pace * 3;
+    const k = Math.max(1, Math.round((end - last) / pace));
+    for (let j = 1; j <= k; j++) rows.push({ timeMs: last + ((end - last) * j) / k, text: '', filler: true });
+    return { rows, paceMs: pace };
+}
+
+/** Keep each lyric on one row (wrapped rows would be taller and break the steady pace): shrink long ones to fit. */
+function fitKaraokeLineToWidth(el) {
+    const max = el.clientWidth;
+    if (!max || el.scrollWidth <= max) return;
+    // Scale from the line's own size (the CSS size for lyrics), not the page's default text size
+    const basePx = parseFloat(getComputedStyle(el).fontSize) || 0;
+    if (!basePx) return;
+    let scale = 1;
+    while (el.scrollWidth > max && scale > 0.55) {
+        scale -= 0.05;
+        el.style.fontSize = `${(basePx * scale).toFixed(1)}px`;
+    }
+    if (el.scrollWidth > max) {
+        // Extremely long line: let it wrap (slightly taller row) rather than cut words off
+        el.style.fontSize = `${(basePx * 0.75).toFixed(1)}px`;
+        el.style.whiteSpace = 'normal';
+    }
+}
+
 function startKaraokeDisplay(lines, track) {
     stopKaraokeDisplay();
     const panel = document.getElementById('karaokeLyrics');
@@ -4531,9 +4589,9 @@ function startKaraokeDisplay(lines, track) {
     const bg = document.getElementById('karaokeBg');
     if (!panel || !list) return;
 
-    // An instrumental intro gets a music-note line so the screen isn't blank.
-    const display = lines.slice();
-    if (display.length > 0 && display[0].timeMs > 3000) display.unshift({ timeMs: 0, text: '' });
+    // Steady pace: real lyric lines plus evenly timed music-note rows for intros, breaks and the outro.
+    const timeline = buildKaraokeTimeline(lines, track && track.durationMs);
+    const display = timeline.rows;
 
     list.innerHTML = '';
     const els = display.map((line) => {
@@ -4545,6 +4603,7 @@ function startKaraokeDisplay(lines, track) {
     });
     if (bg) bg.style.backgroundImage = track && track.albumCover ? `url("${track.albumCover}")` : 'none';
     panel.style.display = 'block';
+    els.forEach(fitKaraokeLineToWidth); // after it's visible, so widths can be measured
     const modalContent = document.querySelector('#modal .modal-content');
     if (modalContent) modalContent.classList.add('with-album-cover', 'with-karaoke');
 
