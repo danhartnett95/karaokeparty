@@ -3753,7 +3753,8 @@ function initGame(options) {
         });
         
         console.log('✓ Game board created with categories:', gameBoard.map(c => c.category));
-    setTimeout(() => { prefetchBoardLyrics(); }, 1500);
+    clearTimeout(window.__karaokePrefetchTimer);
+    window.__karaokePrefetchTimer = setTimeout(() => { prefetchBoardLyrics(); }, 1500);
     } else {
         console.log('✗ USING DEFAULT CATEGORIES (selected playlists condition not met)');
         console.log('Reason:', {
@@ -4033,7 +4034,7 @@ async function handleCellClick(cell, categoryIndex, valueIndex) {
     
     // Karaoke: remember this card's song and start its lyrics lookup now (usually cached already)
     currentModalTrack = (tileSpotifyTracks[categoryIndex] && tileSpotifyTracks[categoryIndex][valueIndex]) || null;
-    if (currentModalTrack) getKaraokeLyrics(currentModalTrack);
+    if (currentModalTrack) getKaraokeLyrics(currentModalTrack, true);
 
     // Show modal with audio filename and album cover
     showModal(categoryData.category, dollarValues[valueIndex], audioFileName, albumCoverUrl);
@@ -4123,19 +4124,79 @@ function parseLrcLyrics(lrc) {
     return lines;
 }
 
-/** Simple GET (no custom headers, so the browser sends no CORS preflight). Returns parsed JSON, or null on 404. */
-async function fetchLrclib(path, params) {
-    const url = `https://lrclib.net/api/${path}?${new URLSearchParams(params)}`;
-    const res = await fetch(url);
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`LRCLIB ${path} returned ${res.status}`);
-    return res.json();
+/**
+ * LRCLIB request queue. LRCLIB answers "429 Too Many Requests" when called too fast (seen live: 25 of 60 lookups
+ * failed that way with 3 at a time). So requests go out ONE at a time, at least LRCLIB_MIN_GAP_MS apart; on a 429
+ * the queue pauses (2s, then 4s, 8s, 16s) and retries the same request. Priority requests (the tile just opened)
+ * jump ahead of background ones.
+ */
+const LRCLIB_MIN_GAP_MS = 300;
+const LRCLIB_MAX_RETRIES = 4;
+const lrclibQueue = [];
+let lrclibQueueRunning = false;
+let lrclibNextAllowedAt = 0;
+let lrclibBackoffMs = 0;
+
+function fetchLrclib(path, params, priority = false) {
+    return new Promise((resolve, reject) => {
+        const job = { path, params, resolve, reject, tries: 0 };
+        if (priority) lrclibQueue.unshift(job); else lrclibQueue.push(job);
+        runLrclibQueue();
+    });
+}
+
+/** Move any queued requests for this track to the front (used when its tile is opened). */
+function prioritizeLrclibJobs(trackName) {
+    const mine = lrclibQueue.filter(j => j.params && j.params.track_name === trackName);
+    if (mine.length === 0) return;
+    for (const j of mine) lrclibQueue.splice(lrclibQueue.indexOf(j), 1);
+    lrclibQueue.unshift(...mine);
+}
+
+async function runLrclibQueue() {
+    if (lrclibQueueRunning) return;
+    lrclibQueueRunning = true;
+    try {
+        while (lrclibQueue.length > 0) {
+            const wait = lrclibNextAllowedAt - Date.now();
+            if (wait > 0) await new Promise(r => setTimeout(r, wait));
+            const job = lrclibQueue.shift();
+            const url = `https://lrclib.net/api/${job.path}?${new URLSearchParams(job.params)}`;
+            let res;
+            try {
+                // Simple GET (no custom headers, so the browser sends no CORS preflight)
+                res = await fetch(url);
+            } catch (err) {
+                lrclibNextAllowedAt = Date.now() + LRCLIB_MIN_GAP_MS;
+                job.reject(err);
+                continue;
+            }
+            if (res.status === 429 && job.tries < LRCLIB_MAX_RETRIES) {
+                job.tries++;
+                lrclibBackoffMs = Math.min(lrclibBackoffMs ? lrclibBackoffMs * 2 : 2000, 16000);
+                console.warn(`[Karaoke] LRCLIB says "too many requests"; pausing ${lrclibBackoffMs / 1000}s, then retrying`);
+                lrclibNextAllowedAt = Date.now() + lrclibBackoffMs;
+                lrclibQueue.unshift(job);
+                continue;
+            }
+            lrclibBackoffMs = 0;
+            lrclibNextAllowedAt = Date.now() + LRCLIB_MIN_GAP_MS;
+            if (res.status === 404) { job.resolve(null); continue; }
+            if (!res.ok) { job.reject(new Error(`LRCLIB ${job.path} returned ${res.status}`)); continue; }
+            try { job.resolve(await res.json()); } catch (err) { job.reject(err); }
+        }
+    } finally {
+        lrclibQueueRunning = false;
+    }
 }
 
 /** Look up synced lyrics for a track (cached per song). Resolves to null when none are available. */
-function getKaraokeLyrics(track) {
+function getKaraokeLyrics(track, priority = false) {
     if (!track || !track.uri || !track.name) return Promise.resolve(null);
-    if (karaokeLyricsCache.has(track.uri)) return karaokeLyricsCache.get(track.uri);
+    if (karaokeLyricsCache.has(track.uri)) {
+        if (priority) prioritizeLrclibJobs(cleanTitleForLyricsLookup(track.name) || track.name);
+        return karaokeLyricsCache.get(track.uri);
+    }
 
     const lookup = (async () => {
         if (karaokeLrclibUnreachable) return null;
@@ -4156,11 +4217,11 @@ function getKaraokeLyrics(track) {
             if (durationSec) attempts.push({ ...base, duration: durationSec });
             attempts.push(base);
             for (const params of attempts) {
-                const record = await fetchLrclib('get', params);
+                const record = await fetchLrclib('get', params, priority);
                 if (record && record.syncedLyrics && !record.instrumental) return done(record, 'exact match');
             }
             // 2) Search by title + artist, prefer synced results whose length is closest to the Spotify track
-            const results = await fetchLrclib('search', base);
+            const results = await fetchLrclib('search', base, priority);
             const synced = (Array.isArray(results) ? results : []).filter(r => r && r.syncedLyrics && !r.instrumental);
             if (synced.length > 0) {
                 const scored = synced
@@ -4173,7 +4234,7 @@ function getKaraokeLyrics(track) {
             //    Only accepted when the length matches the Spotify track within 3s, so covers / same-titled songs
             //    don't slip in. Prefers a result whose artist name overlaps.
             if (durationSec) {
-                const byTitle = await fetchLrclib('search', { track_name: title });
+                const byTitle = await fetchLrclib('search', { track_name: title }, priority);
                 const normArtist = (x) => String(x || '').toLowerCase().replace(/&/g, 'and').replace(/^the\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
                 const wanted = normArtist(artist);
                 const candidates = (Array.isArray(byTitle) ? byTitle : [])
@@ -4194,7 +4255,9 @@ function getKaraokeLyrics(track) {
                 karaokeLrclibUnreachable = true;
                 console.warn('[Karaoke] Could not reach LRCLIB (network or browser block); showing album art instead', err);
             } else {
-                console.warn(`[Karaoke] Lyrics lookup failed for "${track.name}"`, err);
+                console.warn(`[Karaoke] Lyrics lookup failed for "${track.name}" (will try again when the tile is revealed)`, err);
+                // Temporary failure (e.g. still rate-limited after retries): forget it so the next attempt retries.
+                karaokeLyricsCache.delete(track.uri);
             }
             return null;
         }
@@ -4205,21 +4268,23 @@ function getKaraokeLyrics(track) {
 }
 
 /** Warm the lyrics cache for every song on the board, a few at a time, so reveals are instant. */
+let karaokePrefetchToken = 0;
+
 async function prefetchBoardLyrics() {
+    // initGame can run twice in a row; only the latest board's prefetch keeps going.
+    const myToken = ++karaokePrefetchToken;
     const tracks = [];
     (tileSpotifyTracks || []).forEach(col => (col || []).forEach(t => { if (t && t.uri && !karaokeLyricsCache.has(t.uri)) tracks.push(t); }));
     if (tracks.length === 0) return;
     console.log(`[Karaoke] Looking up lyrics for ${tracks.length} board songs in the background`);
-    let next = 0;
-    const worker = async () => {
-        while (next < tracks.length && !karaokeLrclibUnreachable) {
-            const t = tracks[next++];
-            try { await getKaraokeLyrics(t); } catch (e) { /* logged inside */ }
-        }
-    };
-    await Promise.all([worker(), worker(), worker()]);
+    // One song at a time (the LRCLIB queue also spaces requests out).
+    for (const t of tracks) {
+        if (myToken !== karaokePrefetchToken || karaokeLrclibUnreachable) return; // a newer board replaced this one
+        try { await getKaraokeLyrics(t); } catch (e) { /* logged inside */ }
+    }
+    if (myToken !== karaokePrefetchToken) return;
     let found = 0;
-    for (const t of tracks) { if (await karaokeLyricsCache.get(t.uri)) found++; }
+    for (const t of tracks) { const c = karaokeLyricsCache.get(t.uri); if (c && await c) found++; }
     console.log(`[Karaoke] Synced lyrics available for ${found} of ${tracks.length} board songs`);
 }
 
@@ -4228,7 +4293,7 @@ function showKaraokeIfAvailable() {
     const track = currentModalTrack;
     const token = karaokeModalToken;
     if (!track) return;
-    getKaraokeLyrics(track).then((lyrics) => {
+    getKaraokeLyrics(track, true).then((lyrics) => {
         if (token !== karaokeModalToken) return; // card closed or another tile opened meanwhile
         const modal = document.getElementById('modal');
         if (!modal || !modal.classList.contains('show')) return;
