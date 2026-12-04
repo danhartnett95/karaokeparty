@@ -2638,3 +2638,58 @@ header h1 {
         transition: none;
     }
 }
+
+/* ===================== KARAOKE LYRICS LOADING PROGRESS ===================== */
+.lyrics-progress {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(0.6rem, 1.5vmin, 1.2rem);
+    width: min(80vw, 560px);
+}
+
+.lyrics-progress.hidden {
+    display: none;
+}
+
+.lyrics-progress-track {
+    width: 100%;
+    height: clamp(10px, 1.6vmin, 16px);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+}
+
+.lyrics-progress-fill {
+    width: 0%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #ff3296, #ffdc32);
+    box-shadow: 0 0 12px rgba(255, 50, 150, 0.7);
+    transition: width 0.4s ease;
+}
+
+.lyrics-progress-count {
+    margin: 0;
+    color: rgba(255, 255, 255, 0.8);
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: clamp(16px, 2.6vmin, 26px);
+    letter-spacing: 0.05em;
+}
+
+.lyrics-skip-btn {
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 999px;
+    padding: 0.4em 1.2em;
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: clamp(14px, 2vmin, 20px);
+    letter-spacing: 0.06em;
+    cursor: pointer;
+}
+
+.lyrics-skip-btn:hover {
+    color: #ffffff;
+    border-color: #ffffff;
+}

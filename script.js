@@ -3475,6 +3475,8 @@ async function loadSelectedCategoryPlaylists(options) {
     
     // Reinitialize game with new categories (pass options for e.g. excludeTrackIds)
     initGame(options || {});
+    // Karaoke: get lyrics for the 30 board songs before the board is shown
+    await preloadBoardLyricsWithProgress();
     } finally {
     isLoadingSelectedPlaylists = false;
     if (loadingSpinner) loadingSpinner.classList.add('hidden');
@@ -3753,8 +3755,6 @@ function initGame(options) {
         });
         
         console.log('✓ Game board created with categories:', gameBoard.map(c => c.category));
-    clearTimeout(window.__karaokePrefetchTimer);
-    window.__karaokePrefetchTimer = setTimeout(() => { prefetchBoardLyrics(); }, 1500);
     } else {
         console.log('✗ USING DEFAULT CATEGORIES (selected playlists condition not met)');
         console.log('Reason:', {
@@ -4125,17 +4125,28 @@ function parseLrcLyrics(lrc) {
 }
 
 /**
- * LRCLIB request queue. LRCLIB answers "429 Too Many Requests" when called too fast (seen live: 25 of 60 lookups
- * failed that way with 3 at a time). So requests go out ONE at a time, at least LRCLIB_MIN_GAP_MS apart; on a 429
- * the queue pauses (2s, then 4s, 8s, 16s) and retries the same request. Priority requests (the tile just opened)
- * jump ahead of background ones.
+ * LRCLIB request queue, following LRCLIB's documented client rules (lrclib.net/docs):
+ * - one request at a time, with a pause between requests
+ * - identify the app (browsers can't set User-Agent, so LRCLIB accepts an "Lrclib-Client" header instead);
+ *   identified clients get ~90 requests/min per IP vs ~45 for unidentified ones
+ * - on 429 (too many requests) or 503 (busy), wait at least Retry-After seconds plus up to 30% random jitter
+ *   ("Ignoring Retry-After ... may result in a temporary ban")
+ * If LRCLIB rejects the identification header (401) or the browser can't send it, the queue drops the header
+ * and slows down to the unidentified pace.
  */
-const LRCLIB_MIN_GAP_MS = 300;
-const LRCLIB_MAX_RETRIES = 4;
+const LRCLIB_CLIENT_ID = 'KaraokeParty/1.0 (https://karaokeparty.io)';
+const LRCLIB_GAP_IDENTIFIED_MS = 750;    // ~80/min, under the ~90/min identified allowance
+const LRCLIB_GAP_ANONYMOUS_MS = 1500;    // ~40/min, under the ~45/min unidentified allowance
+const LRCLIB_MAX_RETRIES = 6;
 const lrclibQueue = [];
 let lrclibQueueRunning = false;
 let lrclibNextAllowedAt = 0;
 let lrclibBackoffMs = 0;
+let lrclibSendClientHeader = true;
+
+function lrclibGapMs() {
+    return lrclibSendClientHeader ? LRCLIB_GAP_IDENTIFIED_MS : LRCLIB_GAP_ANONYMOUS_MS;
+}
 
 function fetchLrclib(path, params, priority = false) {
     return new Promise((resolve, reject) => {
@@ -4153,6 +4164,21 @@ function prioritizeLrclibJobs(trackName) {
     lrclibQueue.unshift(...mine);
 }
 
+/** Wait time for a 429/503: LRCLIB's Retry-After if readable (else our own backoff), plus 0-30% jitter. */
+function lrclibRetryDelayMs(res) {
+    let ms = 0;
+    const header = res && res.headers ? res.headers.get('Retry-After') : null;
+    const secs = header != null ? Number(header) : NaN;
+    if (Number.isFinite(secs) && secs >= 0) {
+        ms = Math.max(secs * 1000, 1000);
+        lrclibBackoffMs = 0;
+    } else {
+        lrclibBackoffMs = Math.min(lrclibBackoffMs ? lrclibBackoffMs * 2 : 2000, 30000);
+        ms = lrclibBackoffMs;
+    }
+    return Math.round(ms * (1 + Math.random() * 0.3));
+}
+
 async function runLrclibQueue() {
     if (lrclibQueueRunning) return;
     lrclibQueueRunning = true;
@@ -4162,25 +4188,41 @@ async function runLrclibQueue() {
             if (wait > 0) await new Promise(r => setTimeout(r, wait));
             const job = lrclibQueue.shift();
             const url = `https://lrclib.net/api/${job.path}?${new URLSearchParams(job.params)}`;
+            const withHeader = lrclibSendClientHeader;
             let res;
             try {
-                // Simple GET (no custom headers, so the browser sends no CORS preflight)
-                res = await fetch(url);
+                res = await fetch(url, withHeader ? { headers: { 'Lrclib-Client': LRCLIB_CLIENT_ID } } : undefined);
             } catch (err) {
-                lrclibNextAllowedAt = Date.now() + LRCLIB_MIN_GAP_MS;
+                if (withHeader) {
+                    // The browser couldn't send the identified request (e.g. its pre-check was refused).
+                    // Fall back to plain requests at the slower, unidentified pace and retry this one.
+                    lrclibSendClientHeader = false;
+                    console.warn('[Karaoke] Identified LRCLIB request failed; continuing without the app header at the slower pace', err);
+                    lrclibNextAllowedAt = Date.now() + lrclibGapMs();
+                    lrclibQueue.unshift(job);
+                    continue;
+                }
+                lrclibNextAllowedAt = Date.now() + lrclibGapMs();
                 job.reject(err);
                 continue;
             }
-            if (res.status === 429 && job.tries < LRCLIB_MAX_RETRIES) {
+            if (res.status === 401 && withHeader) {
+                lrclibSendClientHeader = false;
+                console.warn('[Karaoke] LRCLIB rejected the app header; continuing without it at the slower pace');
+                lrclibNextAllowedAt = Date.now() + lrclibGapMs();
+                lrclibQueue.unshift(job);
+                continue;
+            }
+            if ((res.status === 429 || res.status === 503) && job.tries < LRCLIB_MAX_RETRIES) {
                 job.tries++;
-                lrclibBackoffMs = Math.min(lrclibBackoffMs ? lrclibBackoffMs * 2 : 2000, 16000);
-                console.warn(`[Karaoke] LRCLIB says "too many requests"; pausing ${lrclibBackoffMs / 1000}s, then retrying`);
-                lrclibNextAllowedAt = Date.now() + lrclibBackoffMs;
+                const delay = lrclibRetryDelayMs(res);
+                console.warn(`[Karaoke] LRCLIB ${res.status === 429 ? 'asked us to slow down' : 'is busy'}; waiting ${(delay / 1000).toFixed(1)}s as it requests, then retrying`);
+                lrclibNextAllowedAt = Date.now() + delay;
                 lrclibQueue.unshift(job);
                 continue;
             }
             lrclibBackoffMs = 0;
-            lrclibNextAllowedAt = Date.now() + LRCLIB_MIN_GAP_MS;
+            lrclibNextAllowedAt = Date.now() + lrclibGapMs();
             if (res.status === 404) { job.resolve(null); continue; }
             if (!res.ok) { job.reject(new Error(`LRCLIB ${job.path} returned ${res.status}`)); continue; }
             try { job.resolve(await res.json()); } catch (err) { job.reject(err); }
@@ -4190,12 +4232,67 @@ async function runLrclibQueue() {
     }
 }
 
+/**
+ * Lyrics remembered in this browser between games (found lyrics, and "no lyrics" for 3 days since LRCLIB may
+ * add them later). Repeat songs then need no LRCLIB requests at all. Capped so it stays small.
+ */
+const KARAOKE_STORE_KEY = 'karaokeLyricsStore.v1';
+const KARAOKE_STORE_MAX = 500;
+const KARAOKE_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+let karaokeStore = null;
+
+function loadKaraokeStore() {
+    if (karaokeStore) return karaokeStore;
+    try { karaokeStore = JSON.parse(localStorage.getItem(KARAOKE_STORE_KEY) || '{}') || {}; } catch (e) { karaokeStore = {}; }
+    return karaokeStore;
+}
+
+function saveKaraokeStore() {
+    try {
+        const entries = Object.entries(karaokeStore || {});
+        if (entries.length > KARAOKE_STORE_MAX) {
+            entries.sort((x, y) => (y[1].at || 0) - (x[1].at || 0));
+            karaokeStore = Object.fromEntries(entries.slice(0, KARAOKE_STORE_MAX));
+        }
+        localStorage.setItem(KARAOKE_STORE_KEY, JSON.stringify(karaokeStore));
+    } catch (e) {
+        // Storage full or blocked: drop the oldest half and try once more, else just skip saving.
+        try {
+            const entries = Object.entries(karaokeStore || {}).sort((x, y) => (y[1].at || 0) - (x[1].at || 0));
+            karaokeStore = Object.fromEntries(entries.slice(0, Math.floor(entries.length / 2)));
+            localStorage.setItem(KARAOKE_STORE_KEY, JSON.stringify(karaokeStore));
+        } catch (e2) { /* ignore */ }
+    }
+}
+
+function getStoredKaraokeLyrics(uri) {
+    const rec = loadKaraokeStore()[uri];
+    if (!rec) return undefined;
+    if (rec.miss) return (Date.now() - (rec.at || 0) < KARAOKE_MISS_TTL_MS) ? null : undefined;
+    if (!Array.isArray(rec.l)) return undefined;
+    return { lines: rec.l.map(([timeMs, text]) => ({ timeMs, text })), matched: rec.m || '' };
+}
+
+function storeKaraokeLyrics(uri, result) {
+    const store = loadKaraokeStore();
+    store[uri] = result
+        ? { l: result.lines.map(x => [x.timeMs, x.text]), m: result.matched, at: Date.now() }
+        : { miss: true, at: Date.now() };
+    saveKaraokeStore();
+}
+
 /** Look up synced lyrics for a track (cached per song). Resolves to null when none are available. */
 function getKaraokeLyrics(track, priority = false) {
     if (!track || !track.uri || !track.name) return Promise.resolve(null);
     if (karaokeLyricsCache.has(track.uri)) {
         if (priority) prioritizeLrclibJobs(cleanTitleForLyricsLookup(track.name) || track.name);
         return karaokeLyricsCache.get(track.uri);
+    }
+    const stored = getStoredKaraokeLyrics(track.uri);
+    if (stored !== undefined) {
+        const p = Promise.resolve(stored);
+        karaokeLyricsCache.set(track.uri, p);
+        return p;
     }
 
     const lookup = (async () => {
@@ -4206,27 +4303,26 @@ function getKaraokeLyrics(track, priority = false) {
         const base = { track_name: title, artist_name: artist };
         const done = (record, how) => {
             const lines = parseLrcLyrics(record.syncedLyrics);
-            if (lines.length === 0) return null;
+            if (lines.length === 0) { storeKaraokeLyrics(track.uri, null); return null; }
             console.log(`[Karaoke] Lyrics found for "${track.name} - ${track.artist}" (${how}, ${lines.length} lines)`);
-            return { lines, matched: `${record.trackName} - ${record.artistName}` };
+            const result = { lines, matched: `${record.trackName} - ${record.artistName}` };
+            storeKaraokeLyrics(track.uri, result);
+            return result;
         };
         try {
-            // 1) Exact-ish match: title + artist (+ album) + length (LRCLIB allows +/-2s)
-            const attempts = [];
-            if (durationSec && track.albumName) attempts.push({ ...base, album_name: track.albumName, duration: durationSec });
-            if (durationSec) attempts.push({ ...base, duration: durationSec });
-            attempts.push(base);
-            for (const params of attempts) {
-                const record = await fetchLrclib('get', params, priority);
-                if (record && record.syncedLyrics && !record.instrumental) return done(record, 'exact match');
-            }
-            // 2) Search by title + artist, prefer synced results whose length is closest to the Spotify track
+            // 1) Exact match: title + artist + length (LRCLIB matches length within +/-2s). One request.
+            //    Without the length (rare) look up by title + artist only.
+            //    Lyrics for a different-length version (remix, live, extended) would be out of sync, so a
+            //    length-less match is never accepted when we know the length.
+            const record = await fetchLrclib('get', durationSec ? { ...base, duration: durationSec } : base, priority);
+            if (record && record.syncedLyrics && !record.instrumental) return done(record, 'exact match');
+            // 2) Search by title + artist; accept the synced result closest in length (within 3s)
             const results = await fetchLrclib('search', base, priority);
             const synced = (Array.isArray(results) ? results : []).filter(r => r && r.syncedLyrics && !r.instrumental);
             if (synced.length > 0) {
                 const scored = synced
                     .map(r => ({ r, diff: durationSec && r.duration ? Math.abs(r.duration - durationSec) : 0 }))
-                    .filter(x => !durationSec || x.diff <= 8)
+                    .filter(x => !durationSec || x.diff <= 3)
                     .sort((a, b) => a.diff - b.diff);
                 if (scored.length > 0) return done(scored[0].r, 'search match');
             }
@@ -4248,6 +4344,7 @@ function getKaraokeLyrics(track, priority = false) {
                 if (candidates.length > 0) return done(candidates[0].r, `title-only match, listed as "${candidates[0].r.artistName}"`);
             }
             console.log(`[Karaoke] No synced lyrics for "${track.name} - ${track.artist}"; the album art will show instead`);
+            storeKaraokeLyrics(track.uri, null);
             return null;
         } catch (err) {
             if (err instanceof TypeError) {
@@ -4268,24 +4365,78 @@ function getKaraokeLyrics(track, priority = false) {
 }
 
 /** Warm the lyrics cache for every song on the board, a few at a time, so reveals are instant. */
-let karaokePrefetchToken = 0;
+let karaokePreloadToken = 0;
+let karaokeSkipPreload = null;
 
-async function prefetchBoardLyrics() {
-    // initGame can run twice in a row; only the latest board's prefetch keeps going.
-    const myToken = ++karaokePrefetchToken;
+/**
+ * Look up lyrics for every song on the board, one at a time, reporting progress.
+ * Resolves when all are done, when the host presses "Start now", or after KARAOKE_PRELOAD_MAX_MS
+ * (unfinished songs keep loading in the background and still get lyrics if they arrive in time).
+ */
+const KARAOKE_PRELOAD_MAX_MS = 150000;
+
+async function preloadBoardLyrics(onProgress) {
+    const myToken = ++karaokePreloadToken;
     const tracks = [];
-    (tileSpotifyTracks || []).forEach(col => (col || []).forEach(t => { if (t && t.uri && !karaokeLyricsCache.has(t.uri)) tracks.push(t); }));
-    if (tracks.length === 0) return;
-    console.log(`[Karaoke] Looking up lyrics for ${tracks.length} board songs in the background`);
-    // One song at a time (the LRCLIB queue also spaces requests out).
-    for (const t of tracks) {
-        if (myToken !== karaokePrefetchToken || karaokeLrclibUnreachable) return; // a newer board replaced this one
-        try { await getKaraokeLyrics(t); } catch (e) { /* logged inside */ }
+    const seen = new Set();
+    (tileSpotifyTracks || []).forEach(col => (col || []).forEach(t => {
+        if (t && t.uri && !seen.has(t.uri)) { seen.add(t.uri); tracks.push(t); }
+    }));
+    const total = tracks.length;
+    let done = 0, found = 0;
+    const startedAt = Date.now();
+    const report = () => { if (onProgress) onProgress({ done, total, found, elapsedMs: Date.now() - startedAt }); };
+    report();
+    if (total === 0) return { done, total, found };
+
+    let skipped = false;
+    const skip = new Promise((resolve) => {
+        karaokeSkipPreload = () => { skipped = true; resolve(); };
+        setTimeout(() => { skipped = true; resolve(); }, KARAOKE_PRELOAD_MAX_MS);
+    });
+    const work = (async () => {
+        for (const t of tracks) {
+            if (myToken !== karaokePreloadToken) return;
+            let lyrics = null;
+            try { lyrics = await getKaraokeLyrics(t); } catch (e) { lyrics = null; }
+            done++;
+            if (lyrics) found++;
+            if (!skipped) report();
+        }
+    })();
+    await Promise.race([work, skip]);
+    karaokeSkipPreload = null;
+    console.log(`[Karaoke] Synced lyrics ready for ${found} of ${total} board songs` +
+        (done < total ? ` (${total - done} still loading in the background)` : '') +
+        ` after ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+    return { done, total, found };
+}
+
+/** Loading-screen version: shows a progress bar inside the existing loading spinner. */
+async function preloadBoardLyricsWithProgress() {
+    const spinner = document.getElementById('loadingSpinner');
+    const text = spinner ? spinner.querySelector('.loading-text') : null;
+    const box = document.getElementById('lyricsProgress');
+    const fill = document.getElementById('lyricsProgressFill');
+    const count = document.getElementById('lyricsProgressCount');
+    const skipBtn = document.getElementById('lyricsSkipBtn');
+    const oldText = text ? text.textContent : '';
+    if (spinner) spinner.classList.remove('hidden');
+    if (text) text.textContent = 'Getting karaoke lyrics…';
+    if (box) box.classList.remove('hidden');
+    const onSkip = () => { if (karaokeSkipPreload) karaokeSkipPreload(); };
+    if (skipBtn) skipBtn.addEventListener('click', onSkip);
+    try {
+        await preloadBoardLyrics(({ done, total, found }) => {
+            if (fill) fill.style.width = `${total ? Math.round((done / total) * 100) : 100}%`;
+            if (count) count.textContent = `${done} of ${total} songs checked · ${found} with lyrics`;
+        });
+    } finally {
+        if (skipBtn) skipBtn.removeEventListener('click', onSkip);
+        if (box) box.classList.add('hidden');
+        if (fill) fill.style.width = '0%';
+        if (text) text.textContent = oldText;
     }
-    if (myToken !== karaokePrefetchToken) return;
-    let found = 0;
-    for (const t of tracks) { const c = karaokeLyricsCache.get(t.uri); if (c && await c) found++; }
-    console.log(`[Karaoke] Synced lyrics available for ${found} of ${tracks.length} board songs`);
 }
 
 /** Show karaoke lyrics in the question card if this song has them (falls back to the album art already shown). */
@@ -6181,6 +6332,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                     
                     try {
+                        gameBoard = []; // so we can tell below whether the loader built this game's board
                         await loadSelectedCategoryPlaylists();
                         
                         console.log('After loadSelectedCategoryPlaylists. State:', {
@@ -6190,8 +6342,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             categoryPlaylists: categoryPlaylists.length
                         });
                         
-                        // Initialize game with loaded playlists
-                        initGame();
+                        // The board is built inside loadSelectedCategoryPlaylists (with its lyrics loaded).
+                        // Building it again here would pick different songs, so only do it if that didn't happen.
+                        if (!gameBoard || gameBoard.length === 0) initGame();
                     } catch (error) {
                         console.error('Error loading selected category playlists:', error);
                         alert('Error loading playlists. Please try again.');

@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=4">
     <script>
         // Define this early before the SDK loads - use a placeholder function instead of null
         window.onSpotifyWebPlaybackSDKReady = function() {
@@ -145,6 +145,12 @@
         <div class="loading-spinner hidden" id="loadingSpinner">
             <div class="spinner"></div>
             <p class="loading-text">Loading categories...</p>
+            <!-- Karaoke lyrics loading progress (shown while the board's lyrics are fetched) -->
+            <div class="lyrics-progress hidden" id="lyricsProgress">
+                <div class="lyrics-progress-track"><div class="lyrics-progress-fill" id="lyricsProgressFill"></div></div>
+                <p class="lyrics-progress-count" id="lyricsProgressCount"></p>
+                <button type="button" class="lyrics-skip-btn" id="lyricsSkipBtn">Start now</button>
+            </div>
         </div>
         <div id="spotifyStatus" style="display: none !important; visibility: hidden; padding: 10px; margin: 10px; background: rgba(255,255,255,0.1); border-radius: 5px; position: absolute; top: 50px; right: 0;">
             <span id="spotifyStatusText"></span>
@@ -299,6 +305,6 @@
         });
     })();
     </script>
-    <script src="script.js?v=17" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
+    <script src="script.js?v=18" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
 </body>
 </html>
