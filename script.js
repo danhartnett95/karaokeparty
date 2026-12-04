@@ -149,6 +149,7 @@ function isTvSafeMode() {
 function setTvSafeMode(on) {
     if (typeof localStorage === 'undefined') return;
     if (on) localStorage.setItem(TV_SAFE_MODE_KEY, '1'); else localStorage.removeItem(TV_SAFE_MODE_KEY);
+    if (document.body) document.body.classList.toggle('tv-safe', !!on); // lets CSS turn off heavy effects
 }
 
 // Spotify configuration
@@ -6000,7 +6001,8 @@ function updateScoreboardDisplay() {
     teams.forEach((team, index) => {
         const teamScoreDiv = document.createElement('div');
         teamScoreDiv.className = 'team-score';
-        teamScoreDiv.style.backgroundColor = team.color;
+        // Team colour as a CSS variable: the scoreboard card glows in it (see "club facelift" in style.css)
+        teamScoreDiv.style.setProperty('--team', team.color);
         teamScoreDiv.id = `teamScore${index}`;
         
         const teamLabel = document.createElement('div');
@@ -6021,6 +6023,7 @@ function updateScoreboardDisplay() {
 
 document.addEventListener('DOMContentLoaded', () => {
     console.log('[Karaoke Party] App ready');
+    document.body.classList.toggle('tv-safe', isTvSafeMode());
     const karaokeBtn = document.getElementById('karaokeBtn');
     if (karaokeBtn) karaokeBtn.addEventListener('click', (e) => { e.stopPropagation(); startKaraokeFromButton(e); });
 
