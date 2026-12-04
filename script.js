@@ -4217,7 +4217,7 @@ function stopTimer() {
 // If a song has no synced lyrics (or LRCLIB can't be reached), the reveal falls back to the album art.
 
 /** Highlight each line slightly before its timestamp so singers aren't late. */
-const KARAOKE_LEAD_MS = 250;
+const KARAOKE_LEAD_MS = 400;
 /** uri -> Promise<{ lines: [{timeMs, text}], matched: string } | null> */
 const karaokeLyricsCache = new Map();
 let karaokeLrclibUnreachable = false;
@@ -4626,34 +4626,60 @@ function playKaraokeCelebration(event) {
     const cel = document.getElementById('karaokeCelebration');
     const card = document.querySelector('#modal .modal-content');
     if (!cel || !card) return;
-    cel.innerHTML = '<div class="karaoke-celebration-text">&#127908; KARAOKE!</div>';
+    cel.innerHTML = '';
     cel.className = 'karaoke-celebration';
     void cel.offsetWidth;
     cel.classList.add('play');
+    const rect = card.getBoundingClientRect();
     const tvSafe = typeof isTvSafeMode === 'function' && isTvSafeMode();
     const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (tvSafe || reduceMotion) return; // keep it light on TV/HDMI mode and for reduced-motion users
-    // Confetti + music notes bursting from the button (or the card's centre)
-    const rect = card.getBoundingClientRect();
-    const ox = event && event.clientX ? event.clientX - rect.left : rect.width / 2;
-    const oy = event && event.clientY ? event.clientY - rect.top : rect.height * 0.7;
-    const colors = ['#ff3296', '#ffdc32', '#32b4ff', '#7cff6b', '#ffffff'];
-    const symbols = ['♪', '♫', '★'];
-    for (let i = 0; i < 46; i++) {
-        const piece = document.createElement('span');
-        const isNote = i % 4 === 0;
-        piece.className = 'karaoke-confetti' + (isNote ? ' note' : '');
-        if (isNote) piece.textContent = symbols[i % symbols.length];
-        const angle = Math.random() * Math.PI * 2;
-        const dist = 120 + Math.random() * Math.max(rect.width, rect.height) * 0.45;
-        piece.style.left = `${ox}px`;
-        piece.style.top = `${oy}px`;
-        piece.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
-        piece.style.setProperty('--dy', `${Math.sin(angle) * dist - 80}px`);
-        piece.style.setProperty('--rot', `${Math.round(Math.random() * 720 - 360)}deg`);
-        piece.style.setProperty('--c', colors[i % colors.length]);
-        piece.style.animationDelay = `${Math.random() * 120}ms`;
-        cel.appendChild(piece);
+    const colors = ['#ff3296', '#ffdc32', '#32b4ff', '#7cff6b', '#ffffff', '#b026ff'];
+
+    // Fireworks: a few bursts at different spots across the top half of the card, staggered
+    const bursts = tvSafe || reduceMotion ? 1 : 4;
+    const sparks = tvSafe || reduceMotion ? 14 : 26;
+    for (let n = 0; n < bursts; n++) {
+        const bx = rect.width * (0.2 + 0.6 * (bursts === 1 ? 0.5 : n / (bursts - 1))) + (Math.random() - 0.5) * 60;
+        const by = rect.height * (0.18 + Math.random() * 0.25);
+        const color = colors[(n * 2) % colors.length];
+        const color2 = colors[(n * 2 + 1) % colors.length];
+        const delay = n * 180;
+        const flash = document.createElement('span');
+        flash.className = 'karaoke-firework-flash';
+        flash.style.left = `${bx}px`;
+        flash.style.top = `${by}px`;
+        flash.style.setProperty('--c', color);
+        flash.style.animationDelay = `${delay}ms`;
+        cel.appendChild(flash);
+        for (let i = 0; i < sparks; i++) {
+            const spark = document.createElement('span');
+            spark.className = 'karaoke-spark';
+            const angle = (Math.PI * 2 * i) / sparks + Math.random() * 0.2;
+            const dist = Math.min(rect.width, rect.height) * (0.16 + Math.random() * 0.08);
+            spark.style.left = `${bx}px`;
+            spark.style.top = `${by}px`;
+            spark.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
+            spark.style.setProperty('--dy', `${Math.sin(angle) * dist}px`);
+            spark.style.setProperty('--c', i % 3 === 0 ? color2 : color);
+            spark.style.animationDelay = `${delay}ms`;
+            cel.appendChild(spark);
+        }
+    }
+
+    // Confetti falling from the top of the card
+    if (!tvSafe && !reduceMotion) {
+        for (let i = 0; i < 40; i++) {
+            const piece = document.createElement('span');
+            piece.className = 'karaoke-confetti';
+            piece.style.left = `${Math.random() * rect.width}px`;
+            piece.style.top = `-20px`;
+            piece.style.setProperty('--dx', `${(Math.random() - 0.5) * 120}px`);
+            piece.style.setProperty('--dy', `${rect.height * (0.7 + Math.random() * 0.4)}px`);
+            piece.style.setProperty('--rot', `${Math.round(Math.random() * 720 - 360)}deg`);
+            piece.style.setProperty('--c', colors[i % colors.length]);
+            piece.style.animationDelay = `${Math.random() * 400}ms`;
+            cel.appendChild(piece);
+        }
     }
 }
 
@@ -4696,23 +4722,22 @@ function buildKaraokeTimeline(lines, durationMs) {
     return { rows, paceMs: pace };
 }
 
-/** Keep each lyric on one row (wrapped rows would be taller and break the steady pace): shrink long ones to fit. */
-function fitKaraokeLineToWidth(el) {
-    const max = el.clientWidth;
-    if (!max || el.scrollWidth <= max) return;
-    // Scale from the line's own size (the CSS size for lyrics), not the page's default text size
-    const basePx = parseFloat(getComputedStyle(el).fontSize) || 0;
+/**
+ * Every lyric in a song uses the SAME font size: shrink the whole song just enough that its longest line fits on
+ * one row (not below 70%). A line still too long at that size wraps at the same size rather than shrinking alone.
+ */
+function fitKaraokeLinesToWidth(els) {
+    if (!els || els.length === 0) return;
+    const basePx = parseFloat(getComputedStyle(els[0]).fontSize) || 0;
     if (!basePx) return;
-    let scale = 1;
-    while (el.scrollWidth > max && scale > 0.55) {
-        scale -= 0.05;
-        el.style.fontSize = `${(basePx * scale).toFixed(1)}px`;
+    let need = 1;
+    for (const el of els) {
+        const w = el.clientWidth;
+        if (w && el.scrollWidth > w) need = Math.min(need, w / el.scrollWidth);
     }
-    if (el.scrollWidth > max) {
-        // Extremely long line: let it wrap (slightly taller row) rather than cut words off
-        el.style.fontSize = `${(basePx * 0.75).toFixed(1)}px`;
-        el.style.whiteSpace = 'normal';
-    }
+    const scale = Math.max(need * 0.98, 0.7);
+    if (scale < 1) els.forEach((el) => { el.style.fontSize = `${(basePx * scale).toFixed(1)}px`; });
+    els.forEach((el) => { if (el.clientWidth && el.scrollWidth > el.clientWidth + 1) el.style.whiteSpace = 'normal'; });
 }
 
 function startKaraokeDisplay(lines, track, options = {}) {
@@ -4737,7 +4762,7 @@ function startKaraokeDisplay(lines, track, options = {}) {
     if (bg) bg.style.backgroundImage = track && track.albumCover ? `url("${track.albumCover}")` : 'none';
     panel.classList.toggle('fade-in', !!options.fadeIn);
     panel.style.display = 'block';
-    els.forEach(fitKaraokeLineToWidth); // after it's visible, so widths can be measured
+    fitKaraokeLinesToWidth(els); // after it's visible, so widths can be measured (one size for the whole song)
     const modalContent = document.querySelector('#modal .modal-content');
     if (modalContent) modalContent.classList.add('with-album-cover', 'with-karaoke');
 
@@ -4760,7 +4785,21 @@ function startKaraokeDisplay(lines, track, options = {}) {
             let local = null;
             try { local = spotifyPlayer ? await spotifyPlayer.getCurrentState() : null; } catch (e) { local = null; }
             if (local) {
-                session.anchor = { posMs: local.position, at: performance.now(), paused: !!local.paused };
+                // The in-browser player refreshes its state when something changes (play, pause, new song) and
+                // reports the position as of that moment. If it says when (timestamp), add the time since then,
+                // otherwise the lyrics would run behind the music.
+                let posMs = local.position;
+                if (!local.paused && typeof local.timestamp === 'number') {
+                    const since = Date.now() - local.timestamp;
+                    if (since > 0 && since < 15000) posMs += since;
+                }
+                if (local.duration) posMs = Math.min(posMs, local.duration);
+                // Ignore tiny differences so the scroll stays smooth; follow real jumps (seek, stall) right away.
+                const a = session.anchor;
+                const predicted = a ? (a.paused ? a.posMs : a.posMs + (performance.now() - a.at)) : null;
+                if (predicted == null || !!local.paused !== a.paused || Math.abs(posMs - predicted) > 150) {
+                    session.anchor = { posMs, at: performance.now(), paused: !!local.paused };
+                }
             } else if (performance.now() - session.lastApiPollAt > 2000) {
                 // This tab's player has no state (rare): ask Spotify's servers instead, at most every 2s.
                 session.lastApiPollAt = performance.now();
