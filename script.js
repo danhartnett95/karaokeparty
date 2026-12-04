@@ -4159,7 +4159,7 @@ function getKaraokeLyrics(track) {
                 const record = await fetchLrclib('get', params);
                 if (record && record.syncedLyrics && !record.instrumental) return done(record, 'exact match');
             }
-            // 2) Search, prefer synced results whose length is closest to the Spotify track
+            // 2) Search by title + artist, prefer synced results whose length is closest to the Spotify track
             const results = await fetchLrclib('search', base);
             const synced = (Array.isArray(results) ? results : []).filter(r => r && r.syncedLyrics && !r.instrumental);
             if (synced.length > 0) {
@@ -4168,6 +4168,23 @@ function getKaraokeLyrics(track) {
                     .filter(x => !durationSec || x.diff <= 8)
                     .sort((a, b) => a.diff - b.diff);
                 if (scored.length > 0) return done(scored[0].r, 'search match');
+            }
+            // 3) Title-only search, for artists listed under a different name (e.g. "The Chicks" vs "Dixie Chicks").
+            //    Only accepted when the length matches the Spotify track within 3s, so covers / same-titled songs
+            //    don't slip in. Prefers a result whose artist name overlaps.
+            if (durationSec) {
+                const byTitle = await fetchLrclib('search', { track_name: title });
+                const normArtist = (x) => String(x || '').toLowerCase().replace(/&/g, 'and').replace(/^the\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+                const wanted = normArtist(artist);
+                const candidates = (Array.isArray(byTitle) ? byTitle : [])
+                    .filter(r => r && r.syncedLyrics && !r.instrumental && r.duration && Math.abs(r.duration - durationSec) <= 3)
+                    .map(r => {
+                        const got = normArtist(r.artistName);
+                        const overlap = wanted && got && (got.includes(wanted) || wanted.includes(got)) ? 1 : 0;
+                        return { r, overlap, diff: Math.abs(r.duration - durationSec) };
+                    })
+                    .sort((a, b) => (b.overlap - a.overlap) || (a.diff - b.diff));
+                if (candidates.length > 0) return done(candidates[0].r, `title-only match, listed as "${candidates[0].r.artistName}"`);
             }
             console.log(`[Karaoke] No synced lyrics for "${track.name} - ${track.artist}"; the album art will show instead`);
             return null;
