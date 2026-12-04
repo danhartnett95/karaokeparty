@@ -4217,7 +4217,7 @@ function stopTimer() {
 // If a song has no synced lyrics (or LRCLIB can't be reached), the reveal falls back to the album art.
 
 /** Highlight each line slightly before its timestamp so singers aren't late. */
-const KARAOKE_LEAD_MS = 400;
+const KARAOKE_LEAD_MS = 250;
 /** uri -> Promise<{ lines: [{timeMs, text}], matched: string } | null> */
 const karaokeLyricsCache = new Map();
 let karaokeLrclibUnreachable = false;
@@ -4785,21 +4785,7 @@ function startKaraokeDisplay(lines, track, options = {}) {
             let local = null;
             try { local = spotifyPlayer ? await spotifyPlayer.getCurrentState() : null; } catch (e) { local = null; }
             if (local) {
-                // The in-browser player refreshes its state when something changes (play, pause, new song) and
-                // reports the position as of that moment. If it says when (timestamp), add the time since then,
-                // otherwise the lyrics would run behind the music.
-                let posMs = local.position;
-                if (!local.paused && typeof local.timestamp === 'number') {
-                    const since = Date.now() - local.timestamp;
-                    if (since > 0 && since < 15000) posMs += since;
-                }
-                if (local.duration) posMs = Math.min(posMs, local.duration);
-                // Ignore tiny differences so the scroll stays smooth; follow real jumps (seek, stall) right away.
-                const a = session.anchor;
-                const predicted = a ? (a.paused ? a.posMs : a.posMs + (performance.now() - a.at)) : null;
-                if (predicted == null || !!local.paused !== a.paused || Math.abs(posMs - predicted) > 150) {
-                    session.anchor = { posMs, at: performance.now(), paused: !!local.paused };
-                }
+                session.anchor = { posMs: local.position, at: performance.now(), paused: !!local.paused };
             } else if (performance.now() - session.lastApiPollAt > 2000) {
                 // This tab's player has no state (rare): ask Spotify's servers instead, at most every 2s.
                 session.lastApiPollAt = performance.now();
