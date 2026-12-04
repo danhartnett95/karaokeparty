@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="style.css?v=7">
     <script>
         // Define this early before the SDK loads - use a placeholder function instead of null
         window.onSpotifyWebPlaybackSDKReady = function() {
@@ -207,7 +207,9 @@
         <div class="modal" id="modal">
         <div class="modal-content">
             <img id="modalAlbumCover" class="modal-album-cover" src="" alt="Album Cover" style="display: none;">
-            <!-- Karaoke lyrics (replaces the album art on reveal when synced lyrics are found) -->
+            <!-- Karaoke celebration burst (plays when Karaoke! is clicked, then the lyrics start) -->
+            <div id="karaokeCelebration" class="karaoke-celebration" aria-hidden="true"></div>
+            <!-- Karaoke lyrics (shown over the album art after Karaoke! is clicked) -->
             <div id="karaokeLyrics" class="karaoke-lyrics" style="display: none;" aria-hidden="true">
                 <div id="karaokeBg" class="karaoke-bg"></div>
                 <div class="karaoke-viewport">
@@ -245,6 +247,10 @@
                         <!-- Team buttons will be dynamically generated here -->
                     </div>
                     <div class="modal-bottom-section-spacer" aria-hidden="true"></div>
+                </div>
+                <!-- Karaoke! button: under the team buttons; appears after the reveal when this song has synced lyrics -->
+                <div class="karaoke-btn-row" id="karaokeBtnRow" style="display: none;">
+                    <button type="button" class="karaoke-btn" id="karaokeBtn">&#127908; Karaoke!</button>
                 </div>
             </div>
             <!-- Answer reveal bar inside the same card -->
@@ -305,6 +311,6 @@
         });
     })();
     </script>
-    <script src="script.js?v=23" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
+    <script src="script.js?v=24" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
 </body>
 </html>

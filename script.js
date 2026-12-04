@@ -4512,16 +4512,90 @@ async function preloadBoardLyricsWithProgress() {
 }
 
 /** Show karaoke lyrics in the question card if this song has them (falls back to the album art already shown). */
+/**
+ * After the reveal: the album art shows as usual, and a "Karaoke!" button pops up under the team buttons once
+ * this song's synced lyrics are ready (no button if the song has none). Clicking it plays a short celebration,
+ * then the lyrics fade in, picking up wherever the song is.
+ */
+let karaokeOfferedLyrics = null;
+
 function showKaraokeIfAvailable() {
     const track = currentModalTrack;
     const token = karaokeModalToken;
-    if (!track) return;
+    if (!track || karaokeSession) return;
     getKaraokeLyrics(track, true).then((lyrics) => {
-        if (token !== karaokeModalToken) return; // card closed or another tile opened meanwhile
+        if (token !== karaokeModalToken || karaokeSession) return; // card closed / another tile / already singing
         const modal = document.getElementById('modal');
         if (!modal || !modal.classList.contains('show')) return;
-        if (lyrics && lyrics.lines.length > 0) startKaraokeDisplay(lyrics.lines, track);
+        if (!lyrics || lyrics.lines.length === 0) return;
+        karaokeOfferedLyrics = { lyrics, track, token };
+        const row = document.getElementById('karaokeBtnRow');
+        const btn = document.getElementById('karaokeBtn');
+        if (row && btn && row.style.display === 'none') {
+            row.style.display = 'flex';
+            btn.classList.remove('pop-in');
+            void btn.offsetWidth; // restart the pop-in animation
+            btn.classList.add('pop-in');
+        }
     });
+}
+
+function hideKaraokeButton() {
+    karaokeOfferedLyrics = null;
+    const row = document.getElementById('karaokeBtnRow');
+    if (row) row.style.display = 'none';
+    const cel = document.getElementById('karaokeCelebration');
+    if (cel) { cel.className = 'karaoke-celebration'; cel.innerHTML = ''; }
+}
+
+/** Karaoke! clicked: celebration burst, then the lyrics start (synced to where the song is right now). */
+function startKaraokeFromButton(event) {
+    const offer = karaokeOfferedLyrics;
+    if (!offer || offer.token !== karaokeModalToken) return;
+    const row = document.getElementById('karaokeBtnRow');
+    if (row) row.style.display = 'none';
+    karaokeOfferedLyrics = null;
+    playKaraokeCelebration(event);
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTimeout(() => {
+        if (offer.token !== karaokeModalToken) return; // card closed during the celebration
+        startKaraokeDisplay(offer.lyrics.lines, offer.track, { fadeIn: true });
+    }, reduceMotion ? 150 : 1100);
+}
+
+function playKaraokeCelebration(event) {
+    const cel = document.getElementById('karaokeCelebration');
+    const card = document.querySelector('#modal .modal-content');
+    if (!cel || !card) return;
+    cel.innerHTML = '<div class="karaoke-celebration-text">&#127908; KARAOKE!</div>';
+    cel.className = 'karaoke-celebration';
+    void cel.offsetWidth;
+    cel.classList.add('play');
+    const tvSafe = typeof isTvSafeMode === 'function' && isTvSafeMode();
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (tvSafe || reduceMotion) return; // keep it light on TV/HDMI mode and for reduced-motion users
+    // Confetti + music notes bursting from the button (or the card's centre)
+    const rect = card.getBoundingClientRect();
+    const ox = event && event.clientX ? event.clientX - rect.left : rect.width / 2;
+    const oy = event && event.clientY ? event.clientY - rect.top : rect.height * 0.7;
+    const colors = ['#ff3296', '#ffdc32', '#32b4ff', '#7cff6b', '#ffffff'];
+    const symbols = ['♪', '♫', '★'];
+    for (let i = 0; i < 46; i++) {
+        const piece = document.createElement('span');
+        const isNote = i % 4 === 0;
+        piece.className = 'karaoke-confetti' + (isNote ? ' note' : '');
+        if (isNote) piece.textContent = symbols[i % symbols.length];
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 120 + Math.random() * Math.max(rect.width, rect.height) * 0.45;
+        piece.style.left = `${ox}px`;
+        piece.style.top = `${oy}px`;
+        piece.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
+        piece.style.setProperty('--dy', `${Math.sin(angle) * dist - 80}px`);
+        piece.style.setProperty('--rot', `${Math.round(Math.random() * 720 - 360)}deg`);
+        piece.style.setProperty('--c', colors[i % colors.length]);
+        piece.style.animationDelay = `${Math.random() * 120}ms`;
+        cel.appendChild(piece);
+    }
 }
 
 /**
@@ -4582,7 +4656,7 @@ function fitKaraokeLineToWidth(el) {
     }
 }
 
-function startKaraokeDisplay(lines, track) {
+function startKaraokeDisplay(lines, track, options = {}) {
     stopKaraokeDisplay();
     const panel = document.getElementById('karaokeLyrics');
     const list = document.getElementById('karaokeLines');
@@ -4602,6 +4676,7 @@ function startKaraokeDisplay(lines, track) {
         return el;
     });
     if (bg) bg.style.backgroundImage = track && track.albumCover ? `url("${track.albumCover}")` : 'none';
+    panel.classList.toggle('fade-in', !!options.fadeIn);
     panel.style.display = 'block';
     els.forEach(fitKaraokeLineToWidth); // after it's visible, so widths can be measured
     const modalContent = document.querySelector('#modal .modal-content');
@@ -4724,6 +4799,7 @@ function showModal(category, value, audioFileName, albumCoverUrl) {
     
     karaokeModalToken++;
     stopKaraokeDisplay();
+    hideKaraokeButton();
 
     categoryElement.textContent = category;
     valueElement.textContent = `$${value}`;
@@ -5136,6 +5212,7 @@ function closeModal(options = {}) {
     modal.classList.remove('show');
     karaokeModalToken++;
     stopKaraokeDisplay();
+    hideKaraokeButton();
     
     // Don't stop tile music if we're keeping it for winner screen or fade is handling it
     if (!skipStopMusic && !fadeOutInterval) {
@@ -5859,6 +5936,8 @@ function updateScoreboardDisplay() {
 
 document.addEventListener('DOMContentLoaded', () => {
     console.log('[Karaoke Party] App ready');
+    const karaokeBtn = document.getElementById('karaokeBtn');
+    if (karaokeBtn) karaokeBtn.addEventListener('click', (e) => { e.stopPropagation(); startKaraokeFromButton(e); });
 
     // Create the Spotify player early (not connected) so the first click on the page can activate it for audio.
     if (window.Spotify && window.Spotify.Player) {

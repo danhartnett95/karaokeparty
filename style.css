@@ -2698,3 +2698,136 @@ header h1 {
     color: #ffffff;
     border-color: #ffffff;
 }
+
+
+/* ===================== KARAOKE! BUTTON + CELEBRATION ===================== */
+.karaoke-btn-row {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    position: relative;
+    z-index: 3;
+    margin-bottom: clamp(6px, 1.4vmin, 14px); /* breathing room above the answer bar */
+}
+
+.karaoke-btn {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: clamp(20px, 3.4vmin, 40px);
+    letter-spacing: 0.08em;
+    color: #ffffff;
+    background: linear-gradient(135deg, #ff3296, #b026ff);
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 999px;
+    padding: 0.35em 1.4em;
+    cursor: pointer;
+    box-shadow: 0 0 14px rgba(255, 50, 150, 0.85), 0 0 34px rgba(176, 38, 255, 0.55);
+    animation: karaoke-btn-glow 1.6s ease-in-out infinite;
+}
+
+.karaoke-btn:hover {
+    transform: scale(1.06);
+}
+
+.karaoke-btn.pop-in {
+    animation: karaoke-btn-pop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1) both, karaoke-btn-glow 1.6s ease-in-out 0.45s infinite;
+}
+
+@keyframes karaoke-btn-pop {
+    0% { transform: scale(0.2); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes karaoke-btn-glow {
+    0%, 100% { box-shadow: 0 0 14px rgba(255, 50, 150, 0.85), 0 0 34px rgba(176, 38, 255, 0.55); }
+    50% { box-shadow: 0 0 22px rgba(255, 50, 150, 1), 0 0 52px rgba(176, 38, 255, 0.8); }
+}
+
+/* Celebration layer: sits over the whole card */
+.karaoke-celebration {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    overflow: hidden;
+    display: none;
+}
+
+.karaoke-celebration.play {
+    display: block;
+}
+
+.karaoke-celebration-text {
+    position: absolute;
+    left: 50%;
+    top: 42%;
+    transform: translate(-50%, -50%) scale(0.2);
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: clamp(48px, 11vmin, 140px);
+    letter-spacing: 0.06em;
+    color: #ffffff;
+    white-space: nowrap;
+    text-shadow:
+        0 0 6px rgba(255, 50, 150, 1),
+        0 0 18px rgba(255, 50, 150, 0.95),
+        0 0 40px rgba(255, 50, 150, 0.75),
+        0 0 80px rgba(176, 38, 255, 0.6);
+    opacity: 0;
+}
+
+.karaoke-celebration.play .karaoke-celebration-text {
+    animation: karaoke-celebrate 1.25s cubic-bezier(0.2, 1.2, 0.3, 1) forwards;
+}
+
+@keyframes karaoke-celebrate {
+    0% { transform: translate(-50%, -50%) scale(0.2) rotate(-8deg); opacity: 0; }
+    30% { transform: translate(-50%, -50%) scale(1.15) rotate(3deg); opacity: 1; }
+    55% { transform: translate(-50%, -50%) scale(1) rotate(0deg); opacity: 1; }
+    100% { transform: translate(-50%, -50%) scale(1.35); opacity: 0; }
+}
+
+.karaoke-confetti {
+    position: absolute;
+    width: 10px;
+    height: 16px;
+    margin: -8px 0 0 -5px;
+    background: var(--c);
+    border-radius: 2px;
+    opacity: 0;
+    animation: karaoke-confetti-burst 1.3s cubic-bezier(0.15, 0.7, 0.3, 1) forwards;
+}
+
+.karaoke-confetti.note {
+    width: auto;
+    height: auto;
+    background: none;
+    color: var(--c);
+    font-size: clamp(22px, 4vmin, 40px);
+    text-shadow: 0 0 10px var(--c);
+}
+
+@keyframes karaoke-confetti-burst {
+    0% { transform: translate(0, 0) rotate(0deg) scale(0.6); opacity: 1; }
+    80% { opacity: 1; }
+    100% { transform: translate(var(--dx), calc(var(--dy) + 140px)) rotate(var(--rot)) scale(1); opacity: 0; }
+}
+
+/* Lyrics fade in after the celebration */
+.karaoke-lyrics.fade-in {
+    animation: karaoke-lyrics-in 0.7s ease-out both;
+}
+
+@keyframes karaoke-lyrics-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .karaoke-btn,
+    .karaoke-btn.pop-in,
+    .karaoke-lyrics.fade-in {
+        animation: none;
+    }
+    .karaoke-celebration.play .karaoke-celebration-text {
+        animation-duration: 0.3s;
+    }
+}
