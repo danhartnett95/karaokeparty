@@ -3,7 +3,7 @@
 set -e
 SRC="$(cd "$(dirname "$0")/.." && pwd)"; OUT="${1:-/tmp/kp-demo-site}"
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp "$SRC/script.js" "$SRC/style.css" "$SRC/design-preview/demo.js" "$OUT/"
+cp "$SRC/script.js" "$SRC/style.css" "$SRC/design-preview/demo.js" "$OUT/"; [ -f "$SRC/club-lights.js" ] && cp "$SRC/club-lights.js" "$OUT/" || true
 # sound effects left out: the preview plays no audio
 python3 - "$SRC/index.html" "$OUT/index.html" <<'PY'
 import sys,re
