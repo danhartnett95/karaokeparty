@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=12">
+    <link rel="stylesheet" href="style.css?v=13">
     <script>
         // Define this early before the SDK loads - use a placeholder function instead of null
         window.onSpotifyWebPlaybackSDKReady = function() {
@@ -44,6 +44,8 @@
 
     <!-- Landing Page -->
     <div class="landing-page" id="landingPage" style="display: none;">
+        <!-- Live light show (drawn by club-lights.js); the CSS lights below are the fallback without WebGL -->
+        <canvas class="club-canvas" id="clubCanvas" aria-hidden="true"></canvas>
         <!-- Ambient atmospheric haze -->
         <div class="disco-ambient"></div>
         <!-- Simple party accent: soft glowing orb -->
@@ -312,5 +314,6 @@
     })();
     </script>
     <script src="script.js?v=29" onerror="alert('Could not load script.js. Hard-refresh (Ctrl+Shift+R) or redeploy the site.')"></script>
+    <script src="club-lights.js?v=1"></script>
 </body>
 </html>

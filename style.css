@@ -3094,3 +3094,67 @@ body.tv-safe #gameContainer::after {
 body.tv-safe .board-stage::before {
     filter: none;
 }
+
+/* =====================================================================
+   HOME SCREEN LIGHT SHOW — club-lights.js draws live volumetric lighting in
+   haze on #clubCanvas. When it's running (.club-gl-on) the older CSS lights
+   and floating dots step aside; without WebGL they remain as the fallback.
+   The title and button pick up the light colour through --club-glow.
+   ===================================================================== */
+.landing-page {
+    --club-glow: rgba(255, 15, 133, 0.8);
+    background: #04020a;
+}
+
+.club-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    display: block;
+    pointer-events: none;
+}
+
+.landing-page.club-gl-on .club-lights,
+.landing-page.club-gl-on .disco-ambient,
+.landing-page.club-gl-on #discoShimmer {
+    display: none;
+}
+
+.landing-page.club-gl-on .landing-title {
+    color: #ffffff;
+    letter-spacing: 0.02em;
+    text-shadow:
+        0 0 1px rgba(255, 255, 255, 0.9),
+        0 0 18px var(--club-glow),
+        0 0 60px var(--club-glow),
+        0 0.6vmin 2vmin rgba(0, 0, 0, 0.55);
+}
+
+.landing-page.club-gl-on .landing-content #continueBtn,
+.landing-page.club-gl-on .landing-content #landingSpotifyLoginBtn {
+    background: rgba(255, 255, 255, 0.94) !important;
+    color: #0b0614 !important;
+    border: none !important;
+    border-radius: 999px !important;
+    letter-spacing: 0.12em;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6), 0 0 28px var(--club-glow), 0 1vmin 3vmin rgba(0, 0, 0, 0.5);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.landing-page.club-gl-on .landing-content #continueBtn:hover,
+.landing-page.club-gl-on .landing-content #landingSpotifyLoginBtn:hover {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 1px #fff, 0 0 44px var(--club-glow), 0 1vmin 3vmin rgba(0, 0, 0, 0.5);
+}
+
+.landing-page.club-gl-on .landing-content #continueBtn,
+.landing-page.club-gl-on .landing-content #landingSpotifyLoginBtn {
+    white-space: nowrap;
+    width: auto !important;
+    max-width: none !important;
+    padding-left: 2.4em !important;
+    padding-right: 2.4em !important;
+    letter-spacing: 0.1em;
+}
